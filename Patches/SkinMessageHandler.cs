@@ -130,8 +130,8 @@ namespace SkinSyncMod
             }
 
             bool wornByCaller = RosterConsumer.TryGetNetBodyOfClient(callerId, out uint cNetId)
-                && TryGetRecordedRemoteSkin(cNetId, out string worn)
-                && worn == skinId;
+                && ((TryGetRecordedRemoteSkin(cNetId, out string worn) && worn == skinId)
+                    || (Patches.SkinCacheBroadcaster.TryGetRecordedSkin(cNetId, out string serverWorn) && serverWorn == skinId));
             if (wornByCaller || _pendingPackRequesters.ContainsKey(skinId))
             {
                 return true;
@@ -245,8 +245,7 @@ namespace SkinSyncMod
                 && hostLocalNetId == msg.netId;
             if (!isHostLocal)
             {
-                RecordRemoteSkin(msg.netId, msg.skinID);
-                ApplySkinToPlayer(msg.netId, msg.skinID, msg.charType);
+                ApplyOrRequestRemoteSkinOnHost(callerId, msg);
             }
 
             IInteropWriter writer = ChannelConsumer.CreateWriter(SkinNetworkIDs.SkinChangeMessageId);
@@ -255,6 +254,40 @@ namespace SkinSyncMod
             CommsTrace.HostBroadcast(msg.skinID, msg.netId, recipients, callerId);
 
             Patches.SkinCacheBroadcaster.RecordSkin(msg.netId, msg.skinID);
+        }
+
+        private static void ApplyOrRequestRemoteSkinOnHost(uint callerId, SkinChangeMessage msg)
+        {
+            if (string.IsNullOrEmpty(msg.contentHash))
+            {
+                RecordRemoteSkin(msg.netId, msg.skinID);
+                ApplySkinToPlayer(msg.netId, msg.skinID, msg.charType);
+                return;
+            }
+
+            if (SkinPathResolver.HasLocalCustomSkin(msg.skinID)
+                && string.Equals(SkinPackCodec.ComputeContentHash(msg.skinID), msg.contentHash, StringComparison.Ordinal))
+            {
+                RecordRemoteSkin(msg.netId, msg.skinID);
+                ApplySkinToPlayer(msg.netId, msg.skinID, msg.charType);
+                return;
+            }
+
+            if (SkinPackCodec.HasReceivedPack(msg.contentHash))
+            {
+                RecordRemoteSkin(msg.netId, msg.contentHash);
+                ApplySkinToPlayer(msg.netId, msg.contentHash, msg.charType);
+                return;
+            }
+
+            // 远端广播了主机尚未持有的新内容哈希（如局内刚改过 dialogue.json）：清掉旧按名缓存并向发送方拉取新包
+            SkinPackCodec.InvalidateRemoteAliasCache(msg.skinID);
+            RecordRemoteSkin(msg.netId, msg.contentHash);
+            if (SkinSync.Settings != null && SkinSync.Settings.EnableSkinPackSync.Value)
+            {
+                MultiplayerSender.ServerSendSkinPackRequestToClient(callerId, msg.skinID);
+                SkinSyncMod.ModLog.Info($"服务端：本地缺少 client {callerId} 的皮肤内容 {msg.skinID}（hash={msg.contentHash}），已请求更新包。");
+            }
         }
 
         internal static void OnServerClientWorldReady(uint callerId, IInteropReader reader)
@@ -550,6 +583,7 @@ namespace SkinSyncMod
             bool hostSyncEnabled = SkinSync.Settings != null && SkinSync.Settings.EnableSkinPackSync.Value;
             bool hostHasLocal = SkinPathResolver.HasLocalCustomSkin(peekedId);
             string skinID;
+            string actualHash = null;
             bool unpackedForHost = false;
 
             if (!hostSyncEnabled || hostHasLocal)
@@ -561,7 +595,7 @@ namespace SkinSyncMod
             {
                 bool persist = SkinSync.Settings.SkinPackPersistOnDisk.Value && allowPersist;
                 // 走带内容寻址的解包：落盘一律写 _received/<hash>，不再写 CustomSprites/<名字>。
-                if (!SkinPackCodec.UnpackAndCache(payload, null, persist, out skinID, out _, remoteAllowPersist: allowPersist)) return;
+                if (!SkinPackCodec.UnpackAndCache(payload, null, persist, out skinID, out actualHash, remoteAllowPersist: allowPersist)) return;
                 unpackedForHost = true;
                 SkinSyncMod.ModLog.Info($"服务端：收到 client {callerId} 的皮肤包 {skinID}（{payload.Length} bytes, allowPersist={allowPersist}），本机 persist={persist}");
             }
@@ -584,6 +618,7 @@ namespace SkinSyncMod
             if (unpackedForHost)
             {
                 SkinApplier.ReapplyForSkin(skinID);
+                if (!string.IsNullOrEmpty(actualHash)) SkinApplier.ReapplyForSkin(actualHash);
             }
         }
 

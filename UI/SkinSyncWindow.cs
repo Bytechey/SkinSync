@@ -18,7 +18,7 @@ namespace SkinSyncMod
         private const float CloseBtnSize = 50f;
         private const float StatusBarHeight = 56f;
 
-        private const float EmbeddedDefaultOuterW = 1140f;
+        private const float EmbeddedDefaultOuterW = 760f;
         private const float ScrollbarReserveW = 26f;
         private const float LabelColW = 288f;
         private const float TabBarHeight = 48f;
@@ -84,10 +84,12 @@ namespace SkinSyncMod
 
         // 仅在 Layout 阶段同步外层容器实测宽度与倒计时快照，确保同帧 Layout/Repaint 控件几何一致
         private bool _drawingEmbedded;
+        private int _lastEmbeddedDrawFrame = -10;
         private bool _lastSnapshotEmbedded;
         private bool _hasLayoutSnapshot;
         private float _measuredStandaloneOuterW;
         private float _measuredEmbeddedOuterW;
+        private float _measuredEmbeddedOuterH;
         private float _layoutGridWidth;
         private float _measuredSkinsViewHeight;
         private float _layoutSkinsViewHeight;
@@ -125,6 +127,7 @@ namespace SkinSyncMod
             _hasLayoutSnapshot = false;
             _tailResetConfirmUntil = 0f;
             _loggedDrawForCurrentOpen = false;
+            CloseWoundPalette();
             CancelKeyCapture();
             ClearTextFocus();
             _onClosed?.Invoke();
@@ -285,8 +288,11 @@ namespace SkinSyncMod
             {
                 _drawingEmbedded = false;
                 SnapshotLayoutState(embedded: false);
+                BeginPaletteFrameSnapshot();
                 BlackWhiteSkin.DrawBorder(new Rect(0f, 0f, _winW, _winH), 6f);
 
+                bool prevEnabled = GUI.enabled;
+                if (_paletteDrawActive) GUI.enabled = false;
                 float closeY = (TitleBarHeight - CloseBtnSize) * 0.5f;
                 var closeRect = new Rect(_winW - CloseBtnSize - 14f, closeY, CloseBtnSize, CloseBtnSize);
                 float scaleGroupLeftX = DrawTitleScaleGroup(closeRect.x - 14f);
@@ -322,9 +328,17 @@ namespace SkinSyncMod
 
                 BlackWhiteSkin.DrawHLine(new Rect(0f, _winH - StatusBarHeight, _winW, 4f));
                 DrawStatusBar();
+                GUI.enabled = prevEnabled;
 
-                // 拖拽区必须在缩放控件左边缘之前截止，防止覆盖缩放按钮与关闭按钮抢走点击事件
-                GUI.DragWindow(new Rect(0f, 0f, Mathf.Max(80f, scaleGroupLeftX - 8f), TitleBarHeight));
+                if (_paletteDrawActive)
+                {
+                    DrawWoundPaletteOverlay(new Rect(0f, 0f, _winW, _winH));
+                }
+                else
+                {
+                    // 拖拽区必须在缩放控件左边缘之前截止，防止覆盖缩放按钮与关闭按钮抢走点击事件
+                    GUI.DragWindow(new Rect(0f, 0f, Mathf.Max(80f, scaleGroupLeftX - 8f), TitleBarHeight));
+                }
             }
             catch (ExitGUIException)
             {
@@ -409,12 +423,45 @@ namespace SkinSyncMod
         /// <summary>在外部宿主容器（如 CuSaveManager 侧栏页签）中流式绘制面板内容。</summary>
         internal void DrawEmbedded()
         {
+            // 若玩家切走页签或关过宿主窗后再回到皮肤同步，自动收起旧的调色盘弹窗
+            if (_woundPaletteOpen && Time.frameCount - _lastEmbeddedDrawFrame > 5)
+            {
+                CloseWoundPalette();
+            }
+
             _drawingEmbedded = true;
+            _lastEmbeddedDrawFrame = Time.frameCount;
             SnapshotLayoutState(embedded: true);
+            BeginPaletteFrameSnapshot();
             BlackWhiteSkin.Push();
             try
             {
-                DrawTabbedView();
+                bool prevEnabled = GUI.enabled;
+                if (_paletteDrawActive) GUI.enabled = false;
+                GUILayout.BeginVertical(GUILayout.ExpandWidth(true), GUILayout.ExpandHeight(true));
+                try
+                {
+                    DrawTabbedView();
+                }
+                finally
+                {
+                    GUILayout.EndVertical();
+                    GUI.enabled = prevEnabled;
+                }
+
+                Rect outerRect = GUILayoutUtility.GetLastRect();
+                if (Event.current != null && Event.current.type == EventType.Repaint)
+                {
+                    if (outerRect.width > 200f) _measuredEmbeddedOuterW = outerRect.width;
+                    if (outerRect.height > 200f) _measuredEmbeddedOuterH = outerRect.height;
+                }
+
+                if (_paletteDrawActive)
+                {
+                    float hostW = _measuredEmbeddedOuterW > 200f ? _measuredEmbeddedOuterW : EmbeddedDefaultOuterW;
+                    float hostH = _measuredEmbeddedOuterH > 200f ? _measuredEmbeddedOuterH : 620f;
+                    DrawWoundPaletteOverlay(new Rect(0f, 0f, hostW, hostH));
+                }
             }
             finally
             {
@@ -438,7 +485,7 @@ namespace SkinSyncMod
                 if (i > 0) GUILayout.Space(8f);
                 GUIStyle style = _tab == i ? BlackWhiteSkin.TabActiveStyle : BlackWhiteSkin.TabStyle;
                 string label = SkinSyncI18n.T(TabKeys[i]);
-                float tabW = CalcButtonWidth(style, label, 180f, 24f);
+                float tabW = CalcButtonWidth(style, label, 112f, 22f);
                 if (GUILayout.Button(label, style, GUILayout.Width(tabW), GUILayout.Height(TabBarHeight)) && _tab != i)
                 {
                     ClearTextFocus();
@@ -456,7 +503,17 @@ namespace SkinSyncMod
 
             GUILayout.Space(6f);
             Rect lineRect = GUILayoutUtility.GetRect(1f, 2f, GUILayout.ExpandWidth(true));
+            if (Event.current != null && Event.current.type == EventType.Repaint && lineRect.width > 200f)
+            {
+                if (_drawingEmbedded) _measuredEmbeddedOuterW = lineRect.width;
+                else _measuredStandaloneOuterW = lineRect.width;
+            }
             BlackWhiteSkin.DrawHLine(lineRect);
+        }
+
+        private float GetScrollContentWidth()
+        {
+            return Mathf.Max(260f, _layoutGridWidth - ScrollContentRightPad);
         }
 
         private void DrawActiveTabBody()
@@ -545,7 +602,7 @@ namespace SkinSyncMod
 
             GUILayout.BeginHorizontal();
             GUILayout.Label(label, BlackWhiteSkin.RowLabelStyle,
-                GUILayout.ExpandWidth(true), GUILayout.MinHeight(RowMinHeight));
+                GUILayout.MinWidth(60f), GUILayout.ExpandWidth(true), GUILayout.MinHeight(RowMinHeight));
             GUILayout.Space(12f);
 
             Rect slot = ReserveVerticalCenterSlot(groupW, ControlHeight);

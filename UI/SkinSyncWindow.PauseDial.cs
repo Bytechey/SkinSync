@@ -62,9 +62,9 @@ namespace SkinSyncMod
             GUILayout.Space(6f);
             GUILayout.Label(
                 SkinSyncI18n.T("hint.pause_dial_drag"),
-                BlackWhiteSkin.MutedLabelStyle,
-                GUILayout.ExpandWidth(true),
-                GUILayout.MinHeight(34f));
+                BlackWhiteSkin.MutedWrapStyle,
+                GUILayout.MinWidth(60f),
+                GUILayout.ExpandWidth(true));
 
             GUILayout.EndVertical();
         }

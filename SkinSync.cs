@@ -93,8 +93,28 @@ namespace SkinSyncMod
                 string cur = ResolveCurrentSkin();
                 if (!string.IsNullOrEmpty(cur)) BroadcastTailDelta(cur);
             };
-            Settings.VanillaSkinForSelf.SettingChanged += (_, __) => SkinApplier.RefreshAll();
-            Settings.VanillaSkinForOthers.SettingChanged += (_, __) => SkinApplier.RefreshAll();
+            Settings.ReplaceMenuPortrait.SettingChanged += (_, __) => MenuPortraitAttacher.RefreshCurrentScene(clearCaches: false);
+            Settings.AutoGenerateMenuPortrait.SettingChanged += (_, __) => MenuPortraitAttacher.RefreshCurrentScene(clearCaches: false);
+            Settings.AutoGenerateSelectPortraits.SettingChanged += (_, __) => MenuPortraitAttacher.RefreshCurrentScene(clearCaches: false);
+            Settings.ReplaceCharacterDialogue.SettingChanged += (_, __) => DialogueResolver.InvalidateAndRefresh(clearConfigCache: false);
+            Settings.ReplaceWoundView.SettingChanged += (_, __) => WoundViewAttacher.RefreshAll();
+            Settings.AutoGenerateWoundViewBody.SettingChanged += (_, __) => WoundViewAttacher.RefreshAll();
+            Settings.WoundPanelColorEnabled.SettingChanged += (_, __) => WoundViewAttacher.RefreshAll();
+            Settings.WoundPanelBgColor.SettingChanged += (_, __) => WoundViewAttacher.RefreshAll();
+            Settings.WoundPanelAccentColor.SettingChanged += (_, __) => WoundViewAttacher.RefreshAll();
+            Settings.WoundPanelTextColor.SettingChanged += (_, __) => WoundViewAttacher.RefreshAll();
+            Settings.WoundPanelCritTextColor.SettingChanged += (_, __) => WoundViewAttacher.RefreshAll();
+            Settings.VanillaSkinForSelf.SettingChanged += (_, __) =>
+            {
+                SkinApplier.RefreshAll();
+                MenuPortraitAttacher.RefreshCurrentScene(clearCaches: false);
+                DialogueResolver.RefreshAllTalkerColors();
+            };
+            Settings.VanillaSkinForOthers.SettingChanged += (_, __) =>
+            {
+                SkinApplier.RefreshAll();
+                DialogueResolver.RefreshAllTalkerColors();
+            };
             Settings.PreferredLanguage.SettingChanged += (_, __) =>
             {
                 SkinSyncI18n.InvalidateCache();
@@ -172,6 +192,16 @@ namespace SkinSyncMod
             PatchSafely(typeof(Patches.WoundViewStartSkinPatch));
             PatchSafely(typeof(Patches.WoundViewUpdateSkinPatch));
             PatchSafely(typeof(Patches.WoundViewAddImageSkinPatch));
+            PatchSafely(typeof(Patches.MenuExperimentBlinkStartPatch));
+            PatchSafely(typeof(Patches.MenuParallaxStartPatch));
+            PatchSafely(typeof(Patches.PreRunScriptMenuPortraitPatch));
+            PatchSafely(typeof(Patches.PreRunScriptSelectCharPatch));
+            PatchSafely(typeof(Patches.PreRunScriptUpdateCharTextPatch));
+            PatchSafely(typeof(Patches.LocaleGetCharacterDialoguePatch));
+            PatchSafely(typeof(Patches.LocaleGetPauseQuoteDialoguePatch));
+            PatchSafely(typeof(Patches.TalkerSpeakerScopePatch));
+            PatchSafely(typeof(Patches.TalkerSayWakeUpScopePatch));
+            PatchSafely(typeof(Patches.TalkerTalkDialoguePatch));
             if (TogetherInstalled) StartCoroutine(InstallTogetherReceiverRoutine());
         }
 
@@ -229,6 +259,8 @@ namespace SkinSyncMod
                 if (_worldReadySentForScene) Network.MultiplayerSender.SendClientWorldReady();
             }
             SkinApplier.OnSceneChanged(preserveSession);
+            DialogueResolver.OnSceneChanged();
+            if (scene.name != "PreGen") MenuPortraitAttacher.DisposeSceneResources();
         }
 
         private static bool _quitting;
@@ -238,6 +270,8 @@ namespace SkinSyncMod
             _quitting = true;
             try { Patches.LegacyTogetherSkinSuppressor.Dispose(harmony); } catch { }
             try { Patches.TogetherHooksBridge.Dispose(); } catch { }
+            try { MenuPortraitAttacher.DisposeSceneResources(); } catch { }
+            try { _window?.Dispose(); } catch { }
             try { MenuButtonInjector.Dispose(); } catch { }
             try { PauseDialButtonInjector.Dispose(); } catch { }
             try { UiBlocker.Unblock(); } catch { }
@@ -253,6 +287,8 @@ namespace SkinSyncMod
             BaseSizesLoader.Invalidate(null);
             ZonesConfigLoader.Invalidate(null);
             SkinPreviewRenderer.InvalidateAll();
+            MenuPortraitAttacher.RefreshCurrentScene(clearCaches: true);
+            DialogueResolver.InvalidateAndRefresh(clearConfigCache: true);
 
             string customSpritesPath = Path.Combine(Paths.PluginPath, "CustomSprites");
             if (!Directory.Exists(customSpritesPath))
@@ -350,7 +386,13 @@ namespace SkinSyncMod
 
         private void LateUpdate()
         {
-            if (_quitting || _embeddedInSaveManager || _window == null) return;
+            if (_quitting || _window == null) return;
+            if (_window.IsWoundPaletteOpen && Input.GetKeyDown(KeyCode.Escape))
+            {
+                _window.CloseWoundPalette();
+                return;
+            }
+            if (_embeddedInSaveManager) return;
             // 在 LateUpdate 处理 Esc 关闭，避免同帧提前解除阻塞触发游戏原生暂停菜单。
             if (_window.Open && !_window.IsCapturingHotkey && !_window.WasHotkeyCapturedThisFrame && Input.GetKeyDown(KeyCode.Escape))
                 _window.ClosePanel();
@@ -710,6 +752,9 @@ namespace SkinSyncMod
 
             if (localNetBodyBox != null || (localPlayerObject != null && !mpRunning) || _switchAppliedToScene)
                 _persistentApplied = skinID;
+
+            MenuPortraitAttacher.RefreshCurrentScene(clearCaches: false);
+            DialogueResolver.RefreshAllTalkerColors();
         }
 
         private bool _switchAppliedToScene;

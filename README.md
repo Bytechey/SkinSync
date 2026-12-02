@@ -1,6 +1,6 @@
 # SkinSync
 
-《Casualties: Unknown》（未知伤亡）的自定义皮肤与联机同步模组，当前版本 `1.2.7`（兼容 `Casualties: Together` 5.5.x 各分支，面板与存档管理器等模组统一为半透明黑白粗框风格）。
+《Casualties: Unknown》（未知伤亡）的自定义皮肤与联机同步模组，当前版本 `1.2.8`（兼容 `Casualties: Together` 5.5.x 各分支，面板与存档管理器等模组统一为半透明黑白粗框风格）。
 
 最初参考 Nexus Mods 上的 `SpriteReplacer` 起步，目前支持三个可玩角色（Experiment / Milky / Dune）的肢体与表情替换、背部翅膀、肢体配件、自定义血液、区块灯光粒子与序列帧动画，外加一套基于 Verlet 积分的尾巴物理摆动。单机装上就能用；如果装了 `Casualties: Together`（`CasualtiesMP` 5.5.x），房间里同样装了本模组的玩家会自动看到彼此的皮肤、配件开关和尾巴摆动参数。
 
@@ -54,15 +54,326 @@ Casualties Unknown/
 | --- | --- |
 | `Body/`、`Head/` | 放躯干四肢、尾巴和脸部表情 `.png`。实际加载是递归扫整个皮肤目录并按无后缀文件名匹配（不区分大小写），分目录主要是方便管理。 |
 | `Wings/`、`wings.json` | 放 `wingUL`、`wingDL`、`wingUR`、`wingDR` 四片翅膀图，`wings.json` 调偏移、角度和层级；没放图就不挂翅膀。 |
-| `WoundView/` | 放健康检查面板（`H` 键）的头像轮廓与肌肉伤势贴图（如 `headoutline`、`headMiddle`、`thoraxOutline` 等），自动按原版框体比例缩放并保留彩色肌肉立绘不被底色染黑；联机查看队友伤势时自动显示对应队友的皮肤。 |
+| `WoundView/`、`WoundView/woundview.json` | 放医疗伤势面板（`H` 键）的身体剪影贴图（如 `headoutline`、`headMiddle`、`thoraxOutline` 等，支持 `L`/`R` 后缀区分左右肢体）；未放自定义贴图且开启自动生成时，模组会按皮肤头部特征与翅膀自动合成原版黑白红风格的纯白剪影（自定义贴图始终优先）。游戏内设置页支持一键预设与匹配当前皮肤色，点击 `#RRGGBB` 色块按钮可弹出独立的局内悬浮 RGB 调色盘选色（手动 R/G/B 滑块默认折叠收纳），也支持在 `woundview.json` 预设 `panelColor`/`panelAccentColor`/`panelTextColor`/`panelCritTextColor`/`speciesLabel`。 |
 | `Accessories/`、`accessories.json` | 往肢体上挂衣服或饰品，支持 `secondaryLimbs` 把一件衣服拆到大小臂等多个关节跟着动。 |
 | `Blood/`、`blood.json` | 改肢体血迹、喷血粒子、流鼻血和吐血的配色、贴图、发光或序列帧。默认关闭以省帧数，需要时去面板 "设置 -> 视觉" 里打开。 |
 | `*.zones.png`、`*.zones.json` | 跟部件贴图同名的遮罩图和特效配置，用来在身体指定像素区域挂 URP 2D 灯光（含呼吸闪烁）、粒子发射器或序列帧。 |
+| `Menu/`、`Menu/menu.json` | 放主标题视差立绘（`portrait.png`、可选眨眼帧 `portrait_blink1.png` / `portrait_blink2.png`、轮廓 `outline.png`、高光 `shine.png`）与新局选角卡片立绘（`select.png` / `select_frame.png`），支持按 `Experiment`/`Milky`/`Dune` 子目录细分与 `menu.json` 调整偏移、缩放及选角简介文案；未放自定义贴图且开启自动生成时，会按皮肤真实肢体、睁/半闭/闭眼帧、翅膀与配件自动组装主标题 3 帧坐姿眨眼立绘与选角 3 角色（含严丝合缝的自定义白色选中轮廓，自定义贴图始终优先）。仅本机生效，不打入联机皮肤包。 |
+| `dialogue.json` | 增量覆写角色游戏内头顶语音字幕（支持 `replace`/`append` 模式、按语言 `locales`、按角色 `byCharacter`、字幕颜色 `textColor`、口齿/水下扭曲字符与暂停语录 `pauseQuotes`），不影响商人 NPC；可在面板“当前角色”页一键导出 `dialogue.template.json` 模板。 |
 | `baseSizes.json` | 高清画布的基准尺寸表，用来换算贴图像素密度。 |
 
 配件系统现在在正式版默认开放。在面板的 "当前角色设置" 页可以单独开关每个配件，也能直接调整 X/Y 像素偏移、旋转角和前后层级。如果配件在 `accessories.json` 里填了 `requireWornSlot`，打开槽位联动后只有穿上对应部位的游戏装备才会显示这件配件；觉得原版装备贴图挡住了皮肤，打开 "隐藏游戏装备 sprite" 就能只藏贴图、保留护甲和保暖属性。
 
 画高清皮肤时要注意尺寸换算。游戏原版贴图一律按 `pixelsPerUnit = 8` 算世界大小，如果你把画布放大两倍去画，直接进游戏人也会大两倍。在 `baseSizes.json` 里写上对应部件的原基准像素宽高，加载时就会自动按比例放大像素密度，把体型压回正常大小。代码里预留的自动缩放逻辑没有在 `.cfg` 配置中暴露（全局缩放固定为 `1.0`），控制高清贴图尺寸统一以 `baseSizes.json` 为准。
+
+<details>
+<summary><strong>展开查看：标准皮肤包配置规范与完整示例</strong></summary>
+
+下面给出一套可直接照抄修改的标准皮肤包结构与各 JSON 配置文件规范。所有 `.json` 均使用 **UTF-8（无 BOM）** 编码，目录与贴图名匹配不区分大小写；皮肤目录若以 `_` 或 `.` 开头会被跳过。
+
+### 1. 标准目录结构
+
+```text
+CustomSprites/
+└── MySkin/
+    ├── Body/                              # 躯干、四肢、尾巴贴图（联机同步）
+    │   ├── experimentUpTorso.png
+    │   ├── experimentDownTorso.png
+    │   ├── experimentThigh.png            # 可选 F/B 后缀区分前后侧（如 experimentThighF.png）
+    │   ├── experimentCrus.png
+    │   ├── experimentFoot.png
+    │   ├── experimentUpArm.png
+    │   ├── experimentDownArm.png
+    │   ├── experimentDownArm.zones.png    # 可选：与部件同名的区块遮罩图（R 通道为 zone id）
+    │   ├── experimentDownArm.zones.json   # 可选：区块灯光 / 粒子 / 序列帧配置
+    │   ├── experimentHandF.png
+    │   ├── experimentHandB.png
+    │   └── experimentTail.png
+    ├── Head/                              # 头部与表情眨眼贴图（联机同步）
+    │   ├── experimentHead.png
+    │   ├── experimentHeadBack.png         # 建议不画眼睛，供眼部表情层叠加与主界面眨眼组装
+    │   ├── experimentEyeOpen.png
+    │   ├── experimentEyeHalfClosed.png
+    │   ├── experimentEyeClosed.png
+    │   ├── experimentEyeHappy.png
+    │   ├── experimentEyeSad.png
+    │   ├── experimentEyeScared.png
+    │   └── experimentEyePanic.png
+    ├── Wings/                             # 背部四片翅膀贴图（联机同步，无图则不挂翅膀）
+    │   ├── wingUL.png
+    │   ├── wingDL.png
+    │   ├── wingUR.png
+    │   └── wingDR.png
+    ├── Accessories/                       # 肢体饰品 / 服装贴图（联机同步）
+    │   ├── scarf.png
+    │   └── sleeve_up.png
+    ├── Blood/                             # 自定义血液贴图（联机同步，需在设置中开启）
+    │   └── BloodParticle.png
+    ├── WoundView/                         # 医疗面板（H 键）剪影与终端配色（联机同步）
+    │   ├── woundview.json
+    │   ├── headoutline.png                # 可选：自定义纯白剪影；留空且开自动生成时由模组合图
+    │   ├── headMiddle.png
+    │   ├── thoraxOutline.png
+    │   ├── thoraxMiddle.png
+    │   └── Experiment/                    # 可选：按 Experiment / Milky / Dune 细分覆盖
+    ├── Menu/                              # 主标题立绘与选角卡片（仅本机生效，不参与联机传包）
+    │   ├── menu.json
+    │   ├── portrait.png                   # 别名：idle.png / menu.png
+    │   ├── portrait_blink1.png            # 别名：blink1.png（可选）
+    │   ├── portrait_blink2.png            # 别名：blink2.png（可选）
+    │   ├── outline.png                    # 别名：portrait_outline.png（可选）
+    │   ├── shine.png                      # 别名：portrait_shine.png（可选）
+    │   ├── select.png                     # 别名：select_inner.png / card.png
+    │   ├── select_frame.png               # 别名：selectFrame.png / card_frame.png（可选）
+    │   └── Milky/                         # 可选：按 Experiment / Milky / Dune 细分覆盖
+    ├── baseSizes.json                     # 高清贴图基准像素尺寸表（联机同步）
+    ├── wings.json                         # 翅膀偏移、旋转与前后层级（联机同步）
+    ├── accessories.json                   # 配件列表与槽位联动配置（联机同步）
+    ├── blood.json                         # 自定义血液颜色与粒子参数（联机同步）
+    └── dialogue.json                      # 角色头顶语音字幕、字幕颜色、扭曲字符（联机同步；pauseQuotes 仅本机生效）
+```
+
+### 2. 优先级与联机边界
+
+- **视觉资源回退链**：`自定义 PNG 贴图` > `开启对应自动生成开关` > `游戏原版贴图`。只要皮肤目录里放了自定义 PNG，就不会被自动生成覆盖。
+- **医疗面板颜色优先级**：玩家在游戏内设置面板启用“自定义医疗终端颜色”时，以玩家在 RGB 调色盘里选的颜色为准（仅本机 UI 偏好，不影响队友）；未启用全局自定义时，自动读取当前被观察角色皮肤的 `WoundView/woundview.json`；都没有则保持原版绿。
+- **联机按需传包范围**：`Body/`、`Head/`、`Wings/`、`Accessories/`、`Blood/`、`WoundView/`、`*.zones.*` 以及根目录下的 `baseSizes.json`、`wings.json`、`accessories.json`、`blood.json`、`woundview.json`、`dialogue.json` 会打入联机包并参与内容哈希（整包上限 **2 MB**，单文件上限 **512 KB**，支持无落盘纯内存模式）；`Menu/`、`Menu/menu.json` 与 `dialogue.template.json` 仅在本机生效，不占用联机带宽；局内编辑 `dialogue.json` 保存后会自动广播新内容哈希触发队友增量更新。
+- **多语言键匹配**：所有 `locales` 字段均支持 `zh`、`zh-CN`、`en`、`en-US` 以及社区汉化包名（含 `wiki-translations` 自动归一到中文）。
+
+### 3. 各 JSON 配置文件规范与示例
+
+#### `baseSizes.json`（高清贴图尺寸换算）
+
+把高清部位映射回原版像素宽高（`[宽, 高]`），必须放在 `entries` 对象下；键名可写相对路径或无后缀文件名。
+
+```json
+{
+  "entries": {
+    "Body/experimentUpTorso": [12, 18],
+    "Body/experimentDownTorso": [12, 12],
+    "Body/experimentTail": [68, 22],
+    "Head/experimentHeadBack": [26, 18],
+    "Head/experimentEyeOpen": [26, 12],
+    "Wings/wingUL": [32, 32],
+    "Wings/wingDL": [32, 32]
+  }
+}
+```
+
+#### `wings.json`（背部翅膀位置与角度）
+
+配置 `wingUL`（左上翼）、`wingDL`（左下翼，挂在 `wingUL` 下级）、`wingUR`（右上翼）、`wingDR`（右下翼，挂在 `wingUR` 下级）。省略任意字段时回退到模组默认值。
+
+```json
+{
+  "wingUL": { "x": -2, "y": -8, "rotation": 314.0, "zOrder": 5 },
+  "wingDL": { "x": -1, "y": -12, "rotation": 0.0, "zOrder": 4 },
+  "wingUR": { "x": -2, "y": -9, "rotation": 318.0, "zOrder": 5 },
+  "wingDR": { "x": 0, "y": -12, "rotation": 0.0, "zOrder": 4 }
+}
+```
+
+#### `accessories.json`（肢体配件与槽位联动）
+
+顶层为数组，每项必填 `id`、`limb`、`sprite`。`limb` 可选 `Head`、`UpTorso`、`DownTorso`、`Tail`、`UpArmF`/`UpArmB`、`DownArmF`/`DownArmB`、`HandF`/`HandB`、`ThighF`/`ThighB`、`CrusF`/`CrusB`、`FootF`/`FootB`；填了 `requireWornSlot` 且设置中开启槽位联动时，仅穿戴对应原版装备槽位时显示。
+
+```json
+[
+  {
+    "id": "scarf_main",
+    "limb": "UpTorso",
+    "sprite": "scarf",
+    "offX": 0,
+    "offY": -2,
+    "rot": 0.0,
+    "z": 12,
+    "enabled": true,
+    "requireWornSlot": "",
+    "secondaryLimbs": [
+      { "limb": "UpArmF", "sprite": "sleeve_up", "offX": 0, "offY": 0, "rot": 0.0, "z": 6 }
+    ]
+  }
+]
+```
+
+#### `blood.json`（自定义血液配色与粒子）
+
+颜色使用 `[R, G, B]` 或 `[R, G, B, A]`（`0~255`）。需在面板“设置 -> 视觉”开启自定义血液后生效。
+
+```json
+{
+  "bloodDark": [12, 90, 145, 255],
+  "bloodLight": [86, 220, 255, 255],
+  "particleStartColor": [110, 235, 255, 255],
+  "particleEndColor": [24, 110, 175, 0],
+  "randomColors": [
+    [86, 220, 255, 255],
+    [160, 240, 255, 255]
+  ],
+  "particleSize": 0.14,
+  "particleLifetime": 1.2,
+  "fadeCurve": "linear",
+  "glow": true,
+  "glowIntensity": 1.2,
+  "animated": false,
+  "animFrames": 4,
+  "animFps": 8.0
+}
+```
+
+#### `<部件名>.zones.json`（区块灯光、粒子与序列帧）
+
+与同目录 `<部件名>.zones.png` 配对（每文件最多 16 个区块，`id` 对应遮罩图 R 通道值）。
+
+```json
+{
+  "zones": [
+    {
+      "id": 1,
+      "name": "arm_glow",
+      "light": {
+        "color": [86, 220, 255, 255],
+        "intensity": 2.4,
+        "outerRadius": 2.8,
+        "innerRadius": 0.8,
+        "mode": "point",
+        "breathing": true,
+        "breathSpeed": 2.0,
+        "breathAmplitude": 0.35
+      },
+      "particle": {
+        "rate": 6.0,
+        "lifetime": 0.9,
+        "startSize": 0.06,
+        "startColor": [140, 232, 255, 220],
+        "endColor": [140, 232, 255, 0],
+        "gravity": -0.2,
+        "shape": "circle",
+        "shapeRadius": 0.08,
+        "mode": "gravity",
+        "speed": 0.3,
+        "direction": 90.0,
+        "spread": 180.0,
+        "endSizeScale": 0.4,
+        "fadeCurve": "linear"
+      }
+    }
+  ]
+}
+```
+
+#### `WoundView/woundview.json`（医疗终端配色与物种名）
+
+放于 `WoundView/woundview.json`（也兼容皮肤根目录 `woundview.json`）。支持顶层默认配置、多语言 `locales` 与分角色 `byCharacter`（键可为 `Experiment`/`Milky`/`Dune` 或 `0`/`1`/`2`）。
+
+```json
+{
+  "version": 1,
+  "panelColor": "#172E40",
+  "panelAccentColor": "#56DCFF",
+  "panelTextColor": "#8CE8FF",
+  "panelCritTextColor": "#FF4A6E",
+  "coloredMuscleDamageTint": true,
+  "speciesLabel": "MY-OC // CUSTOM",
+  "locales": {
+    "zh": { "speciesLabel": "星芒样本 // 自定义" },
+    "en": { "speciesLabel": "STARLIGHT // CUSTOM" }
+  },
+  "byCharacter": {
+    "Milky": {
+      "panelColor": "#271A3D",
+      "panelAccentColor": "#B37CFF",
+      "panelTextColor": "#D2B4FF"
+    }
+  }
+}
+```
+
+> 医疗面板自定义身体剪影贴图放于 `WoundView/`（如 `headoutline.png`、`headMiddle.png`、`thoraxOutline.png`、`thoraxMiddle.png`、`armOutlineL.png`/`armOutlineR.png` 等），未放置时若开启“自动生成医疗面板纯白剪影”，模组会保留原版黑白红风格并自动合成头部耳角与双臂下方舒展的后背双翼。
+
+#### `Menu/menu.json`（主界面立绘与选角档案）
+
+放于 `Menu/menu.json`。所有数值偏移单位为 UI 像素，留空则沿用原版位置与文案；`byCharacter` 与 `locales` 覆盖优先级为 `byCharacter > locales > 顶层`。
+
+```json
+{
+  "version": 1,
+  "hideOriginalOutline": true,
+  "hideOriginalShine": true,
+  "hideOriginalSelectFrame": true,
+  "preserveAspect": true,
+  "selectPreserveAspect": true,
+  "pointFilter": true,
+  "portraitOffsetX": 0,
+  "portraitOffsetY": 0,
+  "portraitScale": 1.0,
+  "selectOffsetX": 0,
+  "selectOffsetY": 0,
+  "selectScale": 1.0,
+  "titleOffsetX": 0,
+  "titleOffsetY": 0,
+  "selectName": "[OC-01] \"MySkin\"",
+  "selectDesc": "Custom survivor bio displayed on the character select screen.",
+  "selectQuirks": "[Wings] - Auto-assembled 6 poses across title and select screens.",
+  "locales": {
+    "zh": {
+      "selectName": "[OC-01] \"自定义角色\"",
+      "selectDesc": "选角界面左下角显示的角色档案简介。",
+      "selectQuirks": "【专属特性】- 支持主界面 3 帧眨眼立绘与自定义语音字幕。"
+    }
+  },
+  "byCharacter": {
+    "Dune": {
+      "portraitOffsetX": 20,
+      "selectScale": 1.05
+    }
+  }
+}
+```
+
+#### `dialogue.json`（局内语音字幕与暂停语录）
+
+放于皮肤根目录 `dialogue.json`。`mode` 可选 `"replace"`（替换对应 key 原版台词，默认）或 `"append"`（追加到原版池中随机抽取）。未写入的 key 自动沿用游戏原版台词，商人 NPC 的对话不会受到影响。推荐先在游戏内“当前角色”页点击**导出台词模板**生成 `dialogue.template.json`，再挑需要的 key 改写。
+
+```json
+{
+  "version": 1,
+  "mode": "replace",
+  "textColor": "#8CE8FF",
+  "fullMouthChars": "唔呜嗯哼",
+  "underwaterChars": "咕噜噗啵",
+  "lines": {
+    "eatGood": ["Tasty!"],
+    "hungry": ["Need food soon..."]
+  },
+  "locales": {
+    "zh": {
+      "eatGood": ["这口真香！", "味道意外地不错。"],
+      "hungry": ["肚子开始抗议了……"]
+    }
+  },
+  "byCharacter": {
+    "Milky": {
+      "mode": "append",
+      "locales": {
+        "zh": {
+          "hungry": ["能再找点零食垫垫吗？"]
+        }
+      }
+    }
+  },
+  "pauseQuotes": {
+    "normal": ["Take a breather before heading deeper."]
+  },
+  "pauseQuotesLocales": {
+    "zh": {
+      "normal": ["先歇口气，再继续往下走吧。"]
+    }
+  }
+}
+```
+
+</details>
 
 ## 多角色贴图命名
 

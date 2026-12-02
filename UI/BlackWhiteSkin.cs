@@ -43,6 +43,7 @@ namespace SkinSyncMod
         private static GUIStyle _skinNameStyle;
         private static GUIStyle _bodyTextStyle;
         private static GUIStyle _mutedLabelStyle;
+        private static GUIStyle _mutedWrapStyle;
         private static GUIStyle _mutedRightStyle;
         private static GUIStyle _valueBoxStyle;
         private static GUIStyle _badgeStyle;
@@ -68,6 +69,7 @@ namespace SkinSyncMod
         internal static GUIStyle SkinNameStyle { get { EnsureBuilt(); return _skinNameStyle; } }
         internal static GUIStyle BodyTextStyle { get { EnsureBuilt(); return _bodyTextStyle; } }
         internal static GUIStyle MutedLabelStyle { get { EnsureBuilt(); return _mutedLabelStyle; } }
+        internal static GUIStyle MutedWrapStyle { get { EnsureBuilt(); return _mutedWrapStyle; } }
         internal static GUIStyle MutedRightStyle { get { EnsureBuilt(); return _mutedRightStyle; } }
         internal static GUIStyle ValueBoxStyle { get { EnsureBuilt(); return _valueBoxStyle; } }
         internal static GUIStyle BadgeStyle { get { EnsureBuilt(); return _badgeStyle; } }
@@ -137,6 +139,7 @@ namespace SkinSyncMod
             _skinNameStyle = null;
             _bodyTextStyle = null;
             _mutedLabelStyle = null;
+            _mutedWrapStyle = null;
             _mutedRightStyle = null;
             _valueBoxStyle = null;
             _badgeStyle = null;
@@ -289,6 +292,15 @@ namespace SkinSyncMod
             _skin.textField.margin = new RectOffset(0, 0, 0, 0);
             _skin.textField.wordWrap = false;
             _skin.textField.clipping = TextClipping.Clip;
+
+            _skin.textArea.alignment = TextAnchor.UpperLeft;
+            _skin.textArea.fontSize = 18;
+            _skin.textArea.fontStyle = FontStyle.Normal;
+            _skin.textArea.border = new RectOffset(1, 1, 1, 1);
+            _skin.textArea.padding = new RectOffset(10, 10, 6, 6);
+            _skin.textArea.margin = new RectOffset(0, 0, 0, 0);
+            _skin.textArea.wordWrap = true;
+            _skin.textArea.clipping = TextClipping.Clip;
 
             _skin.toggle.fontSize = 20;
             _skin.toggle.fontStyle = FontStyle.Bold;
@@ -487,6 +499,14 @@ namespace SkinSyncMod
                 margin = new RectOffset(0, 0, 0, 0),
             };
             ApplyMonochrome(_mutedLabelStyle, null, new Color(1f, 1f, 1f, 0.80f));
+
+            _mutedWrapStyle = new GUIStyle(_mutedLabelStyle)
+            {
+                alignment = TextAnchor.UpperLeft,
+                wordWrap = true,
+                clipping = TextClipping.Clip,
+                padding = new RectOffset(2, 2, 3, 3),
+            };
 
             _mutedRightStyle = new GUIStyle(_mutedLabelStyle)
             {

@@ -11,7 +11,7 @@ namespace SkinSyncMod
         private static readonly Dictionary<string, string> _resolved = new Dictionary<string, string>(StringComparer.Ordinal);
         private static readonly Dictionary<string, bool> _localCustomCache = new Dictionary<string, bool>(StringComparer.Ordinal);
         private static readonly Dictionary<string, string[]> _dirFilesCache = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
-        private static readonly string[] _markerDirs = { "Body", "Head", "Wings", "Accessories", "Blood" };
+        private static readonly string[] _markerDirs = { "Body", "Head", "Wings", "Accessories", "Blood", "Menu", "WoundView" };
         private static readonly HashSet<string> _reservedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "CON", "PRN", "AUX", "NUL",
@@ -57,10 +57,11 @@ namespace SkinSyncMod
         {
             if (!IsSafeSkinName(characterName)) return "";
             if (_resolved.TryGetValue(characterName, out var cached)) return cached;
+            if (string.IsNullOrEmpty(Paths.PluginPath)) return "";
 
             string customSpritesRoot = Path.Combine(Paths.PluginPath, "CustomSprites");
             string direct = Path.Combine(customSpritesRoot, characterName);
-            string syncDir = Path.Combine(SyncCacheRoot, characterName);
+            string syncDir = string.IsNullOrEmpty(Paths.CachePath) ? "" : Path.Combine(SyncCacheRoot, characterName);
 
             // 内容寻址目录：hash 形态的 id 只可能指向 _received/<hash>，代表"某一份具体内容"，
             // 与皮肤名解耦，因此不会与用户自建的同名皮肤混淆。

@@ -22,11 +22,12 @@ namespace SkinSyncMod
 
         private void DrawSettingsTab()
         {
+            float contentW = GetScrollContentWidth();
             _settingsScroll = BeginVerticalScroll(_settingsScroll);
             try
             {
                 GUILayout.BeginHorizontal();
-                GUILayout.BeginVertical(GUILayout.ExpandWidth(true));
+                GUILayout.BeginVertical(GUILayout.ExpandWidth(true), GUILayout.MaxWidth(contentW));
 
                 DrawSectionHeader(SkinSyncI18n.T("sec.visual"), first: true);
                 GUILayout.BeginVertical(BlackWhiteSkin.CardStyle);
@@ -42,6 +43,32 @@ namespace SkinSyncMod
                 bool renderBlood = DrawSwitch(SkinSyncI18n.T("sw.render_custom_blood"), _cfg.RenderCustomBlood.Value);
                 if (renderBlood != _cfg.RenderCustomBlood.Value) _cfg.RenderCustomBlood.Value = renderBlood;
                 GUILayout.Space(RowGap);
+                bool replaceMenu = DrawSwitch(SkinSyncI18n.T("sw.replace_menu_portrait"), _cfg.ReplaceMenuPortrait.Value);
+                if (replaceMenu != _cfg.ReplaceMenuPortrait.Value) _cfg.ReplaceMenuPortrait.Value = replaceMenu;
+                BeginSubBlock();
+                bool prevEnabledMenu = GUI.enabled;
+                GUI.enabled = prevEnabledMenu && _cfg.ReplaceMenuPortrait.Value;
+                bool autoMenu = DrawSwitch(SkinSyncI18n.T("sw.auto_gen_menu_portrait"), _cfg.AutoGenerateMenuPortrait.Value);
+                if (autoMenu != _cfg.AutoGenerateMenuPortrait.Value) _cfg.AutoGenerateMenuPortrait.Value = autoMenu;
+                GUILayout.Space(RowGap);
+                bool autoSelect = DrawSwitch(SkinSyncI18n.T("sw.auto_gen_select_portraits"), _cfg.AutoGenerateSelectPortraits.Value);
+                if (autoSelect != _cfg.AutoGenerateSelectPortraits.Value) _cfg.AutoGenerateSelectPortraits.Value = autoSelect;
+                GUI.enabled = prevEnabledMenu;
+                EndSubBlock();
+                GUILayout.Space(RowGap);
+                bool replaceDialogue = DrawSwitch(SkinSyncI18n.T("sw.replace_character_dialogue"), _cfg.ReplaceCharacterDialogue.Value);
+                if (replaceDialogue != _cfg.ReplaceCharacterDialogue.Value) _cfg.ReplaceCharacterDialogue.Value = replaceDialogue;
+                GUILayout.Space(RowGap);
+                bool replaceWound = DrawSwitch(SkinSyncI18n.T("sw.replace_wound_view"), _cfg.ReplaceWoundView.Value);
+                if (replaceWound != _cfg.ReplaceWoundView.Value) _cfg.ReplaceWoundView.Value = replaceWound;
+                BeginSubBlock();
+                bool prevEnabledWound = GUI.enabled;
+                GUI.enabled = prevEnabledWound && _cfg.ReplaceWoundView.Value;
+                bool autoWound = DrawSwitch(SkinSyncI18n.T("sw.auto_gen_wound_body"), _cfg.AutoGenerateWoundViewBody.Value);
+                if (autoWound != _cfg.AutoGenerateWoundViewBody.Value) _cfg.AutoGenerateWoundViewBody.Value = autoWound;
+                GUI.enabled = prevEnabledWound;
+                EndSubBlock();
+                GUILayout.Space(RowGap);
                 bool vanillaSelf = DrawSwitch(SkinSyncI18n.T("sw.vanilla_self"), _cfg.VanillaSkinForSelf.Value);
                 if (vanillaSelf != _cfg.VanillaSkinForSelf.Value) _cfg.VanillaSkinForSelf.Value = vanillaSelf;
                 GUILayout.Space(RowGap);
@@ -49,19 +76,21 @@ namespace SkinSyncMod
                 if (vanillaOthers != _cfg.VanillaSkinForOthers.Value) _cfg.VanillaSkinForOthers.Value = vanillaOthers;
                 GUILayout.EndVertical();
 
+                DrawWoundPanelThemeSection();
+
                 DrawSectionHeader(SkinSyncI18n.T("sec.sync"));
                 GUILayout.BeginVertical(BlackWhiteSkin.CardStyle);
                 bool mpAvailable = SkinSync.IsMultiplayerSession;
                 if (!mpAvailable)
                 {
                     GUILayout.Label(SkinSyncI18n.T("sync.no_together_hint"),
-                        BlackWhiteSkin.BodyTextStyle, GUILayout.ExpandWidth(true), GUILayout.MinHeight(40f));
+                        BlackWhiteSkin.BodyTextStyle, GUILayout.MinWidth(60f), GUILayout.ExpandWidth(true), GUILayout.MinHeight(40f));
                     GUILayout.Space(RowGap);
                 }
                 else if (!SkinSyncMod.Interop.Consumers.SessionConsumer.IsRunning)
                 {
                     GUILayout.Label(SkinSyncI18n.T("sync.network_off_hint"),
-                        BlackWhiteSkin.BodyTextStyle, GUILayout.ExpandWidth(true), GUILayout.MinHeight(40f));
+                        BlackWhiteSkin.BodyTextStyle, GUILayout.MinWidth(60f), GUILayout.ExpandWidth(true), GUILayout.MinHeight(40f));
                     GUILayout.Space(RowGap);
                 }
 
@@ -133,7 +162,7 @@ namespace SkinSyncMod
         {
             GUILayout.BeginHorizontal();
             GUILayout.Label(SkinSyncI18n.T("lbl.sync_mode"), BlackWhiteSkin.RowLabelStyle,
-                GUILayout.ExpandWidth(true), GUILayout.MinHeight(RowMinHeight));
+                GUILayout.MinWidth(60f), GUILayout.ExpandWidth(true), GUILayout.MinHeight(RowMinHeight));
             GUILayout.Space(12f);
 
             bool isOnEnter = !_cfg.IsPassiveSyncMode;
@@ -174,7 +203,7 @@ namespace SkinSyncMod
 
             GUILayout.BeginHorizontal();
             GUILayout.Label(label, BlackWhiteSkin.RowLabelStyle,
-                GUILayout.ExpandWidth(true), GUILayout.MinHeight(RowMinHeight));
+                GUILayout.MinWidth(60f), GUILayout.ExpandWidth(true), GUILayout.MinHeight(RowMinHeight));
             GUILayout.Space(12f);
 
             Rect slot = ReserveVerticalCenterSlot(totalW, ControlHeight);
@@ -389,11 +418,12 @@ namespace SkinSyncMod
 
         private void DrawAboutTab()
         {
+            float contentW = GetScrollContentWidth();
             _aboutScroll = BeginVerticalScroll(_aboutScroll);
             try
             {
                 GUILayout.BeginHorizontal();
-                GUILayout.BeginVertical(GUILayout.ExpandWidth(true));
+                GUILayout.BeginVertical(GUILayout.ExpandWidth(true), GUILayout.MaxWidth(contentW));
 
                 GUILayout.Space(4f);
                 GUILayout.BeginVertical(BlackWhiteSkin.CardStyle);
@@ -482,6 +512,7 @@ namespace SkinSyncMod
         private void DrawCurrentTab()
         {
             string currentSkin = _getCurrentSkin?.Invoke() ?? "";
+            float contentW = GetScrollContentWidth();
             DrawSectionHeader(string.IsNullOrEmpty(currentSkin)
                 ? SkinSyncI18n.T("status.no_skin")
                 : SkinSyncI18n.F("status.current_skin", currentSkin), first: true);
@@ -490,7 +521,7 @@ namespace SkinSyncMod
             try
             {
                 GUILayout.BeginHorizontal();
-                GUILayout.BeginVertical(GUILayout.ExpandWidth(true));
+                GUILayout.BeginVertical(GUILayout.ExpandWidth(true), GUILayout.MaxWidth(contentW));
 
                 if (string.IsNullOrEmpty(currentSkin))
                 {
@@ -504,24 +535,13 @@ namespace SkinSyncMod
                     return;
                 }
 
+                DrawMenuAndDialogueSection(currentSkin);
+                GUILayout.Space(RowGap);
                 DrawTailGroup();
-                DrawSectionHeader(SkinSyncI18n.T("sec.accessories"));
-                var rows = _getAccessories?.Invoke() ?? Array.Empty<AccessoryRow>();
-                if (rows.Count == 0)
-                {
-                    GUILayout.BeginVertical(BlackWhiteSkin.CardStyle);
-                    GUILayout.Label(SkinSyncI18n.T("msg.no_accessories"),
-                        BlackWhiteSkin.BodyTextStyle, GUILayout.ExpandWidth(true), GUILayout.MinHeight(40f));
-                    GUILayout.EndVertical();
-                }
-                else
-                {
-                    for (int i = 0; i < rows.Count; i++)
-                    {
-                        DrawAccessoryGroup(rows[i]);
-                        GUILayout.Space(RowGap);
-                    }
-                }
+                GUILayout.Space(RowGap);
+                DrawAccessoriesMasterGroup(_getAccessories?.Invoke() ?? Array.Empty<AccessoryRow>());
+                GUILayout.Space(RowGap);
+                DrawDialogueConfigGroup(currentSkin);
 
                 GUILayout.Space(16f);
                 GUILayout.EndVertical();

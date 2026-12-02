@@ -102,6 +102,14 @@ namespace SkinSyncMod
             }
         }
 
+        /// <summary>当远端对端为非本机自有皮肤广播了新内容哈希时，清理旧按名内存/打包缓存，防止中继发回过期皮肤包。</summary>
+        internal static void InvalidateRemoteAliasCache(string skinID)
+        {
+            if (string.IsNullOrEmpty(skinID) || SkinPathResolver.HasLocalCustomSkin(skinID)) return;
+            _cache.Remove(skinID);
+            InvalidatePackCache(skinID);
+        }
+
         /// <summary>从首片缓冲区头部预读并校验皮肤名称，供分片组装器在超时或淘汰时释放对应请求去重锁。</summary>
         internal static bool TryPeekSkinId(byte[] buffer, int validBytes, out string skinID)
         {
@@ -343,6 +351,9 @@ namespace SkinSyncMod
             if (!TryAppendRootJson(baseDir, "blood.json", files)) return null;
             if (!TryAppendRootJson(baseDir, "accessories.json", files)) return null;
             if (!TryAppendRootJson(baseDir, "wings.json", files)) return null;
+            if (!TryAppendRootJson(baseDir, "woundview.json", files)) return null;
+            if (!TryAppendRootJson(baseDir, "WoundView/woundview.json", files)) return null;
+            if (!TryAppendRootJson(baseDir, DialogueConfigLoader.ConfigFileName, files)) return null;
             return EncodeFiles(skinID, files);
         }
 
@@ -634,6 +645,8 @@ namespace SkinSyncMod
             if (p.IndexOf("..", StringComparison.Ordinal) >= 0) return false;
             if (p[0] == '/' || p[0] == '\\' || char.IsWhiteSpace(p[0]) || char.IsWhiteSpace(p[p.Length - 1])) return false;
             if (p.Length >= 2 && p[1] == ':') return false;
+            // 主界面立绘仅在本机 PreGen 生效且单图体积较大，禁止打入联机皮肤包以防超限或扰动内容哈希
+            if (MenuPortraitConfigLoader.IsMenuRelPath(p)) return false;
 
             string[] segs = p.Split('/');
             for (int i = 0; i < segs.Length; i++)
@@ -656,7 +669,9 @@ namespace SkinSyncMod
                 || p.Equals("baseSizes.json", StringComparison.OrdinalIgnoreCase)
                 || p.Equals("blood.json", StringComparison.OrdinalIgnoreCase)
                 || p.Equals("accessories.json", StringComparison.OrdinalIgnoreCase)
-                || p.Equals("wings.json", StringComparison.OrdinalIgnoreCase);
+                || p.Equals("wings.json", StringComparison.OrdinalIgnoreCase)
+                || p.Equals(DialogueConfigLoader.ConfigFileName, StringComparison.OrdinalIgnoreCase)
+                || WoundViewConfigLoader.IsWoundViewConfigRelPath(p);
         }
     }
 }

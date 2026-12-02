@@ -8,7 +8,7 @@ using UnityEngine.UI;
 namespace SkinSyncMod
 {
     /// <summary>按被观察角色当前生效皮肤替换 WoundView 伤势面板贴图，维护原版尺寸比例与彩色肌肉层显示。</summary>
-    internal static class WoundViewAttacher
+    internal static partial class WoundViewAttacher
     {
         private const float PIXELS_PER_UNIT = 8f;
 
@@ -33,11 +33,15 @@ namespace SkinSyncMod
             public int CharType;
             public int SkinVersion;
             public string SkinName;
+            public bool AutoGenBody;
+            public Sprite ExpectedHeadOuter;
+            public Sprite ExpectedHeadInner;
 
             public bool Equals(ViewAppliedKey other)
                 => BodyId == other.BodyId
                 && CharType == other.CharType
                 && SkinVersion == other.SkinVersion
+                && AutoGenBody == other.AutoGenBody
                 && string.Equals(SkinName, other.SkinName, StringComparison.Ordinal);
         }
 
@@ -92,6 +96,8 @@ namespace SkinSyncMod
             _stockImageSizes.Clear();
             _origSrSprites.Clear();
             _lastAppliedByView.Clear();
+            SkinAutoArtGenerator.ClearWoundBodyCache(_customSprites);
+            WoundViewThemeApplier.OnSceneChanged();
         }
 
         private static void RegisterActiveView(WoundView view)
@@ -202,27 +208,38 @@ namespace SkinSyncMod
             }
         }
 
-        /// <summary>清理单个皮肤的伤势面板贴图缓存并安全释放纹理。</summary>
+        /// <summary>清理单个皮肤的伤势面板贴图与配色缓存并安全释放纹理。</summary>
         internal static void Invalidate(string skinID)
         {
             if (string.IsNullOrEmpty(skinID)) return;
+            WoundViewConfigLoader.Invalidate(skinID);
+            SkinPaletteExtractor.Invalidate(skinID);
             _emptySkins.Remove(skinID);
-            if (!_skinCache.TryGetValue(skinID, out WoundSkinData retired)) return;
-
-            RestoreViewsUsing(retired);
-            _skinCache.Remove(skinID);
-            DestroyData(retired);
+            if (_skinCache.TryGetValue(skinID, out WoundSkinData retired))
+            {
+                RestoreViewsUsing(retired);
+                _skinCache.Remove(skinID);
+                DestroyData(retired);
+            }
+            RestoreViewsBeforeAutoBodyClear();
+            SkinAutoArtGenerator.InvalidateWoundBody(skinID, _customSprites);
             _lastAppliedByView.Clear();
         }
 
-        /// <summary>清空全部伤势面板贴图缓存并先将面板还原至原版基线。</summary>
+        /// <summary>清空全部伤势面板贴图与配色缓存并先将面板还原至原版基线。</summary>
         internal static void ClearCaches()
         {
+            WoundViewConfigLoader.Invalidate(null);
+            SkinPaletteExtractor.Invalidate(null);
             List<WoundView> views = CollectActiveViews();
             for (int i = 0; i < views.Count; i++)
             {
                 WoundView view = views[i];
-                if (view != null) ApplyWithData(view, view.body, null);
+                if (view != null)
+                {
+                    ApplyWithData(view, view.body, null, null, false, out _, out _);
+                    WoundViewThemeApplier.ApplyPanelMeta(view, view.body, null);
+                }
             }
 
             foreach (var kv in _skinCache)
@@ -231,20 +248,45 @@ namespace SkinSyncMod
             }
             _skinCache.Clear();
             _emptySkins.Clear();
+            SkinAutoArtGenerator.ClearWoundBodyCache(_customSprites);
+            WoundViewThemeApplier.ClearCaches();
             _customSprites.Clear();
             _lastAppliedByView.Clear();
         }
 
-        /// <summary>对指定 WoundView 实例应用或还原自定义伤势贴图。</summary>
+        private static void RestoreViewsBeforeAutoBodyClear()
+        {
+            List<WoundView> views = CollectActiveViews();
+            for (int i = 0; i < views.Count; i++)
+            {
+                if (views[i] != null) ApplyWithData(views[i], views[i].body, null, null, false, out _, out _);
+            }
+        }
+
+        /// <summary>查询指定皮肤是否配置了自定义医疗面板身体图或配色文件。</summary>
+        internal static void DescribeSkinAssets(string skinID, out int spriteCount, out bool hasTheme)
+        {
+            spriteCount = 0;
+            hasTheme = false;
+            if (string.IsNullOrEmpty(skinID)) return;
+            var data = GetOrLoad(skinID);
+            if (data != null) spriteCount = data.OwnedSprites.Count;
+            hasTheme = WoundViewConfigLoader.Load(skinID) != null;
+        }
+
+        /// <summary>对指定 WoundView 实例应用或还原自定义伤势贴图与配色元数据。</summary>
         internal static void Apply(WoundView view, Body bodyOverride = null)
         {
             if (view == null) return;
             RegisterActiveView(view);
             Body body = bodyOverride != null ? bodyOverride : view.body;
             int skinVersion = SkinApplier.SkinStateVersion;
-            string skinName = SkinApplier.GetActiveSkinForBody(body);
+            bool enabled = WoundViewThemeApplier.IsFeatureEnabled();
+            bool autoBody = enabled && SkinSync.Settings != null && SkinSync.Settings.AutoGenerateWoundViewBody.Value;
+            string skinName = enabled ? SkinApplier.GetActiveSkinForBody(body) : null;
             WoundSkinData data = string.IsNullOrEmpty(skinName) ? null : GetOrLoad(skinName);
-            ApplyWithData(view, body, data);
+            ApplyWithData(view, body, data, skinName, autoBody, out Sprite expHeadOut, out Sprite expHeadIn);
+            WoundViewThemeApplier.ApplyPanelMeta(view, body, skinName);
 
             _lastAppliedByView[view.GetInstanceID()] = new ViewAppliedKey
             {
@@ -252,10 +294,13 @@ namespace SkinSyncMod
                 CharType = body != null ? body.charType : 0,
                 SkinVersion = skinVersion,
                 SkinName = skinName ?? string.Empty,
+                AutoGenBody = autoBody,
+                ExpectedHeadOuter = expHeadOut,
+                ExpectedHeadInner = expHeadIn,
             };
         }
 
-        /// <summary>在 WoundView.UpdateView 后检查目标与全局皮肤版本变化，维持彩色肌肉层不被原版底色染黑。</summary>
+        /// <summary>在 WoundView.UpdateView 后监测目标变更与 Together 覆写漂移，维持头部剪影、物种名、心电图色与彩色自定义肌肉层。</summary>
         internal static void OnUpdateView(WoundView view)
         {
             if (view == null) return;
@@ -264,21 +309,34 @@ namespace SkinSyncMod
             int bodyId = body != null ? body.GetInstanceID() : 0;
             int charType = body != null ? body.charType : 0;
             int skinVersion = SkinApplier.SkinStateVersion;
+            bool autoBody = WoundViewThemeApplier.IsFeatureEnabled()
+                && SkinSync.Settings != null && SkinSync.Settings.AutoGenerateWoundViewBody.Value;
             int viewId = view.GetInstanceID();
 
             if (_lastAppliedByView.TryGetValue(viewId, out ViewAppliedKey prevKey)
                 && prevKey.BodyId == bodyId
                 && prevKey.CharType == charType
-                && prevKey.SkinVersion == skinVersion)
+                && prevKey.SkinVersion == skinVersion
+                && prevKey.AutoGenBody == autoBody)
             {
+                // O(1) 检测 Together 打开面板时将 limbImages[0]（头部）重置回原版 headCharSprites 的情况
+                if (HasHeadSpriteDrifted(view, prevKey))
+                {
+                    Apply(view, body);
+                }
+                else
+                {
+                    WoundViewThemeApplier.MaintainPerFrame(view, body, prevKey.SkinName);
+                }
                 ApplyCustomMuscleColors(view);
                 return;
             }
 
-            string skinName = SkinApplier.GetActiveSkinForBody(body);
+            string skinName = WoundViewThemeApplier.IsFeatureEnabled() ? SkinApplier.GetActiveSkinForBody(body) : null;
             if (!_lastAppliedByView.TryGetValue(viewId, out prevKey)
                 || prevKey.BodyId != bodyId
                 || prevKey.CharType != charType
+                || prevKey.AutoGenBody != autoBody
                 || !string.Equals(prevKey.SkinName, skinName ?? string.Empty, StringComparison.Ordinal))
             {
                 Apply(view, body);
@@ -287,48 +345,48 @@ namespace SkinSyncMod
             {
                 prevKey.SkinVersion = skinVersion;
                 _lastAppliedByView[viewId] = prevKey;
+                if (HasHeadSpriteDrifted(view, prevKey)) Apply(view, body);
+                else WoundViewThemeApplier.MaintainPerFrame(view, body, prevKey.SkinName);
             }
 
             ApplyCustomMuscleColors(view);
         }
 
+        private static bool HasHeadSpriteDrifted(WoundView view, ViewAppliedKey key)
+        {
+            if (key.ExpectedHeadOuter == null && key.ExpectedHeadInner == null) return false;
+            if (view.limbImages == null || view.limbImages.Length == 0) return false;
+            Image headOuter = view.limbImages[0];
+            if (headOuter == null) return false;
+            if (key.ExpectedHeadOuter != null && headOuter.sprite != key.ExpectedHeadOuter) return true;
+            if (key.ExpectedHeadInner != null && headOuter.transform.childCount > 0)
+            {
+                Image headInner = headOuter.transform.GetChild(0).GetComponent<Image>();
+                if (headInner != null && headInner.sprite != key.ExpectedHeadInner) return true;
+            }
+            return false;
+        }
+
         private static void ApplyCustomMuscleColors(WoundView view)
         {
-            if (view == null || view.armorMode || view.limbImages == null) return;
+            if (view == null || view.limbImages == null) return;
+            if (!WoundViewThemeApplier.IsFeatureEnabled()) return;
             string skinName = _lastAppliedByView.TryGetValue(view.GetInstanceID(), out ViewAppliedKey applied)
                 ? applied.SkinName
                 : SkinApplier.GetActiveSkinForBody(view.body);
             if (string.IsNullOrEmpty(skinName)) return;
 
             WoundSkinData data = GetOrLoad(skinName);
-            if (data == null || data.ColoredSprites.Count == 0) return;
-
-            Image[] muscles = GetMuscleImages(view);
-            if (muscles == null) return;
-
-            for (int i = 0; i < muscles.Length; i++)
+            if (data != null && data.ColoredSprites.Count > 0)
             {
-                Image middle = muscles[i];
-                if (middle == null)
-                {
-                    Image outer = view.limbImages[i];
-                    if (outer != null && outer.transform.childCount > 0)
-                    {
-                        middle = outer.transform.GetChild(0).GetComponent<Image>();
-                        muscles[i] = middle;
-                    }
-                    if (middle == null) continue;
-                }
-                if (middle.sprite == null || !data.ColoredSprites.Contains(middle.sprite)) continue;
-                Color c = middle.color;
-                middle.color = new Color(1f, 1f, 1f, c.a);
+                WoundViewThemeApplier.ApplyColoredMusclePreservation(view, skinName, GetMuscleImages(view), data.ColoredSprites);
             }
         }
 
         /// <summary>替换动态挂载到肢体框上的伤口贴片并按原图比例缩放。</summary>
         internal static void ApplyDynamicLimbImage(WoundView view, Image added, Body limbBody = null)
         {
-            if (view == null || added == null || added.sprite == null) return;
+            if (view == null || added == null || added.sprite == null || !WoundViewThemeApplier.IsFeatureEnabled()) return;
             RegisterActiveView(view);
             PruneDeadImagesIfNeeded();
             Body body = limbBody != null ? limbBody : view.body;
@@ -345,15 +403,25 @@ namespace SkinSyncMod
             _origImageSprites[id] = stock;
             _stockImageSizes[id] = stockSize;
 
-            if (TryResolveSprite(data, charType, stock.name, out Sprite custom))
+            string side = ResolveSideForImage(view, added);
+            if (TryResolveSprite(data, charType, stock.name, side, out Sprite custom))
             {
                 added.sprite = custom;
                 FitToStock(added, stockSize, stock, custom, data.BaseSizes);
             }
         }
 
-        private static void ApplyWithData(WoundView view, Body body, WoundSkinData data)
+        private static void ApplyWithData(
+            WoundView view,
+            Body body,
+            WoundSkinData data,
+            string skinName,
+            bool allowAutoBody,
+            out Sprite appliedHeadOuter,
+            out Sprite appliedHeadInner)
         {
+            appliedHeadOuter = null;
+            appliedHeadInner = null;
             if (view == null) return;
             PruneDeadImagesIfNeeded();
             int charType = body != null ? Mathf.Clamp(body.charType, 0, 2) : 0;
@@ -362,23 +430,43 @@ namespace SkinSyncMod
             Image headInner = headOuter != null && headOuter.transform.childCount > 0
                 ? headOuter.transform.GetChild(0).GetComponent<Image>()
                 : null;
+            Image thoraxOuter = view.limbImages != null && view.limbImages.Length > 1 ? view.limbImages[1] : null;
+            Image thoraxInner = thoraxOuter != null && thoraxOuter.transform.childCount > 0
+                ? thoraxOuter.transform.GetChild(0).GetComponent<Image>()
+                : null;
+
+            TryGetStockHeadSprite(view, charType, false, out Sprite stockHeadOuter);
+            TryGetStockHeadSprite(view, charType, true, out Sprite stockHeadInner);
+            Sprite stockThoraxOuter = ResolveStockSpriteSnapshot(thoraxOuter);
+            Sprite stockThoraxInner = ResolveStockSpriteSnapshot(thoraxInner);
+
+            SkinAutoArtGenerator.GeneratedWoundBodySet autoSet = null;
+            if (allowAutoBody && !string.IsNullOrEmpty(skinName))
+            {
+                autoSet = SkinAutoArtGenerator.GetOrBuildWoundBody(
+                    skinName, charType, stockHeadOuter, stockHeadInner, stockThoraxOuter, stockThoraxInner, _customSprites);
+            }
 
             foreach (Image img in view.GetComponentsInChildren<Image>(true))
             {
                 if (img == null || img.sprite == null) continue;
+                // 跳过终端面板重着色生成的 UI 精灵，避免误记为身体原版基线
+                if (img.sprite.name != null && img.sprite.name.EndsWith("_SkinSync", StringComparison.Ordinal)) continue;
                 int id = img.GetInstanceID();
 
                 Sprite stockSprite;
                 Vector2 stockSize;
-                if (img == headOuter && TryGetStockHeadSprite(view, charType, false, out stockSprite))
+                if (img == headOuter && stockHeadOuter != null)
                 {
+                    stockSprite = stockHeadOuter;
                     stockSize = ComputeNativeUiSize(img, stockSprite);
                     _trackedImages[id] = img;
                     _origImageSprites[id] = stockSprite;
                     _stockImageSizes[id] = stockSize;
                 }
-                else if (img == headInner && TryGetStockHeadSprite(view, charType, true, out stockSprite))
+                else if (img == headInner && stockHeadInner != null)
                 {
+                    stockSprite = stockHeadInner;
                     stockSize = ComputeNativeUiSize(img, stockSprite);
                     _trackedImages[id] = img;
                     _origImageSprites[id] = stockSprite;
@@ -396,18 +484,35 @@ namespace SkinSyncMod
                     if (!_stockImageSizes.TryGetValue(id, out stockSize)) stockSize = img.rectTransform.sizeDelta;
                 }
 
-                if (data != null && TryResolveSprite(data, charType, stockSprite.name, out Sprite custom))
+                string side = ResolveSideForImage(view, img);
+                Sprite custom = null;
+                bool useCustom = data != null && TryResolveSprite(data, charType, stockSprite.name, side, out custom);
+                if (!useCustom && autoSet != null)
                 {
-                    if (img.sprite != custom)
+                    useCustom = SkinAutoArtGenerator.TryResolveAutoWoundSprite(autoSet, stockSprite.name, out custom);
+                }
+
+                if (useCustom && custom != null)
+                {
+                    if (img.sprite != custom) img.sprite = custom;
+                    FitToStock(img, stockSize, stockSprite, custom, data?.BaseSizes);
+                    // 扩边后的胸廓翅膀外框开启像素级透明区点击穿透，确保头部与双臂点击热区不被透明留白拦截
+                    if (img == thoraxOuter && custom.texture != null && custom.texture.isReadable)
                     {
-                        img.sprite = custom;
+                        img.alphaHitTestMinimumThreshold = 0.2f;
                     }
-                    FitToStock(img, stockSize, stockSprite, custom, data.BaseSizes);
+                    else if (img == thoraxOuter)
+                    {
+                        img.alphaHitTestMinimumThreshold = 0f;
+                    }
+                    if (img == headOuter) appliedHeadOuter = custom;
+                    else if (img == headInner) appliedHeadInner = custom;
                 }
                 else if (_customSprites.Contains(img.sprite))
                 {
                     img.sprite = stockSprite;
                     img.rectTransform.sizeDelta = stockSize;
+                    if (img == thoraxOuter) img.alphaHitTestMinimumThreshold = 0f;
                 }
             }
 
@@ -415,21 +520,21 @@ namespace SkinSyncMod
             {
                 if (sr == null || sr.sprite == null) continue;
                 int id = sr.GetInstanceID();
-                if (!_customSprites.Contains(sr.sprite))
-                {
-                    _origSrSprites[id] = sr.sprite;
-                }
+                if (!_customSprites.Contains(sr.sprite)) _origSrSprites[id] = sr.sprite;
                 if (!_origSrSprites.TryGetValue(id, out Sprite stockSr) || stockSr == null) continue;
 
-                if (data != null && TryResolveSprite(data, charType, stockSr.name, out Sprite customSr))
-                {
-                    sr.sprite = customSr;
-                }
-                else if (_customSprites.Contains(sr.sprite))
-                {
-                    sr.sprite = stockSr;
-                }
+                if (data != null && TryResolveSprite(data, charType, stockSr.name, "", out Sprite customSr)) sr.sprite = customSr;
+                else if (_customSprites.Contains(sr.sprite)) sr.sprite = stockSr;
             }
+        }
+
+        private static Sprite ResolveStockSpriteSnapshot(Image img)
+        {
+            if (img == null) return null;
+            int id = img.GetInstanceID();
+            if (_origImageSprites.TryGetValue(id, out Sprite stock) && stock != null) return stock;
+            if (img.sprite != null && !_customSprites.Contains(img.sprite)) return img.sprite;
+            return null;
         }
 
         private static Vector2 ComputeNativeUiSize(Image img, Sprite sp)
@@ -472,12 +577,33 @@ namespace SkinSyncMod
             return sprite != null;
         }
 
-        private static bool TryResolveSprite(WoundSkinData data, int charType, string stockName, out Sprite sprite)
+        private static string ResolveSideForImage(WoundView view, Image img)
+        {
+            if (view == null || img == null || view.limbImages == null) return "";
+            for (int i = 0; i < view.limbImages.Length; i++)
+            {
+                Image outer = view.limbImages[i];
+                if (outer == null) continue;
+                if (img == outer || img.transform.IsChildOf(outer.transform))
+                {
+                    return WoundViewThemeApplier.DetectLimbSideSuffix(outer);
+                }
+            }
+            return "";
+        }
+
+        private static bool TryResolveSprite(WoundSkinData data, int charType, string stockName, string sideSuffix, out Sprite sprite)
         {
             sprite = null;
             if (data == null || string.IsNullOrEmpty(stockName)) return false;
 
             var speciesDict = data.SpeciesSprites[Mathf.Clamp(charType, 0, 2)];
+            if (!string.IsNullOrEmpty(sideSuffix))
+            {
+                string sided = stockName + sideSuffix;
+                if (speciesDict.TryGetValue(sided, out sprite) && sprite != null) return true;
+                if (data.Sprites.TryGetValue(sided, out sprite) && sprite != null) return true;
+            }
             if (speciesDict.TryGetValue(stockName, out sprite) && sprite != null) return true;
             if (data.Sprites.TryGetValue(stockName, out sprite) && sprite != null) return true;
 
@@ -534,245 +660,6 @@ namespace SkinSyncMod
             float scaleX = stockW > 0.5f ? logicalW / stockW : 1f;
             float scaleY = stockH > 0.5f ? logicalH / stockH : 1f;
             image.rectTransform.sizeDelta = new Vector2(stockBox.x * scaleX, stockBox.y * scaleY);
-        }
-
-        private static WoundSkinData GetOrLoad(string skinID)
-        {
-            if (string.IsNullOrEmpty(skinID) || _emptySkins.Contains(skinID)) return null;
-            if (_skinCache.TryGetValue(skinID, out WoundSkinData cached)) return cached;
-
-            var data = new WoundSkinData();
-            string skinDir = SkinPathResolver.GetSkinDir(skinID);
-            if (!string.IsNullOrEmpty(skinDir) && Directory.Exists(skinDir))
-            {
-                data.BaseSizes = BaseSizesLoader.Load(skinID);
-                LoadFromDisk(skinDir, data);
-            }
-            else
-            {
-                LoadFromMemoryPack(skinID, data);
-            }
-
-            if (data.OwnedSprites.Count == 0)
-            {
-                _emptySkins.Add(skinID);
-                return null;
-            }
-
-            _skinCache[skinID] = data;
-            return data;
-        }
-
-        private static void LoadFromDisk(string skinDir, WoundSkinData data)
-        {
-            IReadOnlyList<string> files = SkinPathResolver.GetSkinFiles(skinDir);
-            if (files == null || files.Count == 0) return;
-
-            for (int i = 0; i < files.Count; i++)
-            {
-                string file = files[i];
-                if (!IsPngSpriteCandidate(file)) continue;
-                string rel = MakeRelativePath(skinDir, file);
-                if (!IsWoundViewRelPath(rel)) continue;
-                TryBuildSprite(rel, file, null, data);
-            }
-
-            for (int i = 0; i < files.Count; i++)
-            {
-                string file = files[i];
-                if (!IsPngSpriteCandidate(file)) continue;
-                string rel = MakeRelativePath(skinDir, file);
-                if (IsWoundViewRelPath(rel)) continue;
-                string name = Path.GetFileNameWithoutExtension(file);
-                if (!KnownWoundSpriteNames.Contains(name)) continue;
-                TryBuildSprite(rel, file, null, data);
-            }
-        }
-
-        private static bool IsPngSpriteCandidate(string path)
-            => !string.IsNullOrEmpty(path)
-            && path.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
-            && !path.EndsWith(".zones.png", StringComparison.OrdinalIgnoreCase);
-
-        private static string MakeRelativePath(string baseDir, string fullPath)
-        {
-            if (string.IsNullOrEmpty(baseDir) || string.IsNullOrEmpty(fullPath)) return string.Empty;
-            if (fullPath.StartsWith(baseDir, StringComparison.OrdinalIgnoreCase) && fullPath.Length > baseDir.Length)
-            {
-                return fullPath.Substring(baseDir.Length).TrimStart('/', '\\').Replace('\\', '/');
-            }
-            try
-            {
-                string normBase = Path.GetFullPath(baseDir).TrimEnd('/', '\\');
-                string normFull = Path.GetFullPath(fullPath);
-                if (normFull.StartsWith(normBase, StringComparison.OrdinalIgnoreCase) && normFull.Length > normBase.Length)
-                {
-                    return normFull.Substring(normBase.Length).TrimStart('/', '\\').Replace('\\', '/');
-                }
-            }
-            catch { }
-            return string.Empty;
-        }
-
-        private static void LoadFromMemoryPack(string skinID, WoundSkinData data)
-        {
-            var pack = SkinPackCodec.GetInMemory(skinID);
-            if (pack == null) return;
-
-            foreach (var kv in pack)
-            {
-                if (kv.Key.EndsWith("baseSizes.json", StringComparison.OrdinalIgnoreCase))
-                {
-                    data.BaseSizes = BaseSizesLoader.ParseContent(Encoding.UTF8.GetString(kv.Value));
-                }
-            }
-
-            foreach (var kv in pack)
-            {
-                if (!IsPngSpriteCandidate(kv.Key) || !IsWoundViewRelPath(kv.Key)) continue;
-                TryBuildSprite(kv.Key, null, kv.Value, data);
-            }
-
-            foreach (var kv in pack)
-            {
-                if (!IsPngSpriteCandidate(kv.Key) || IsWoundViewRelPath(kv.Key)) continue;
-                string name = Path.GetFileNameWithoutExtension(kv.Key);
-                if (!KnownWoundSpriteNames.Contains(name)) continue;
-                TryBuildSprite(kv.Key, null, kv.Value, data);
-            }
-        }
-
-        internal static bool IsInsideWoundViewSubdir(string baseDir, string fullPath)
-        {
-            string rel = MakeRelativePath(baseDir, fullPath);
-            return IsWoundViewRelPath(rel);
-        }
-
-        internal static bool IsWoundViewRelPath(string relPath)
-        {
-            if (string.IsNullOrEmpty(relPath)) return false;
-            string norm = relPath.Replace('\\', '/');
-            return norm.StartsWith("WoundView/", StringComparison.OrdinalIgnoreCase)
-                || norm.IndexOf("/WoundView/", StringComparison.OrdinalIgnoreCase) >= 0;
-        }
-
-        private static int DetectSpeciesSubdir(string relPath)
-        {
-            if (string.IsNullOrEmpty(relPath)) return -1;
-            string[] segs = relPath.Replace('\\', '/').Split('/');
-            for (int i = 0; i < segs.Length - 1; i++)
-            {
-                string s = segs[i];
-                if (s.Equals("Experiment", StringComparison.OrdinalIgnoreCase) || s.Equals("Exp", StringComparison.OrdinalIgnoreCase))
-                    return 0;
-                if (s.Equals("Milky", StringComparison.OrdinalIgnoreCase))
-                    return 1;
-                if (s.Equals("Dune", StringComparison.OrdinalIgnoreCase))
-                    return 2;
-            }
-            return -1;
-        }
-
-        private static void TryBuildSprite(string relPath, string diskPath, byte[] rawBytes, WoundSkinData data)
-        {
-            string spriteName = Path.GetFileNameWithoutExtension(relPath);
-            if (string.IsNullOrEmpty(spriteName)) return;
-
-            int species = DetectSpeciesSubdir(relPath);
-            Dictionary<string, Sprite> targetDict = species >= 0 ? data.SpeciesSprites[species] : data.Sprites;
-            if (targetDict.ContainsKey(spriteName)) return;
-
-            byte[] bytes = rawBytes;
-            if (bytes == null)
-            {
-                try { bytes = File.ReadAllBytes(diskPath); }
-                catch { return; }
-            }
-            if (bytes == null || bytes.Length == 0) return;
-            if (!SkinPackCodec.IsPngDimensionsSafe(bytes, spriteName)) return;
-
-            var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false)
-            {
-                filterMode = FilterMode.Point,
-                hideFlags = HideFlags.HideAndDontSave,
-            };
-            try
-            {
-                if (!ImageConversion.LoadImage(tex, bytes))
-                {
-                    UnityEngine.Object.Destroy(tex);
-                    return;
-                }
-            }
-            catch
-            {
-                UnityEngine.Object.Destroy(tex);
-                return;
-            }
-
-            var sprite = Sprite.Create(tex, new Rect(0f, 0f, tex.width, tex.height), new Vector2(0.5f, 0.5f), PIXELS_PER_UNIT);
-            sprite.name = spriteName;
-            sprite.hideFlags = HideFlags.HideAndDontSave;
-
-            targetDict[spriteName] = sprite;
-            data.OwnedSprites.Add(sprite);
-            _customSprites.Add(sprite);
-            if (HasColorPixels(tex))
-            {
-                data.ColoredSprites.Add(sprite);
-            }
-            // 必须在完成彩色像素扫描后再释放 CPU 可读副本，否则 GetPixels32 会因不可读失败。
-            tex.Apply(false, makeNoLongerReadable: true);
-        }
-
-        private static bool HasColorPixels(Texture2D tex)
-        {
-            Color32[] pixels = tex.GetPixels32();
-            for (int i = 0; i < pixels.Length; i++)
-            {
-                Color32 p = pixels[i];
-                if (p.a < 128) continue;
-                if (p.r != p.g || p.g != p.b) return true;
-            }
-            return false;
-        }
-
-        private static void RestoreViewsUsing(WoundSkinData retired)
-        {
-            if (retired == null || retired.OwnedSprites.Count == 0) return;
-            var set = new HashSet<Sprite>(retired.OwnedSprites);
-            List<WoundView> views = CollectActiveViews();
-            for (int i = 0; i < views.Count; i++)
-            {
-                WoundView view = views[i];
-                if (view == null) continue;
-                bool touched = false;
-                foreach (Image img in view.GetComponentsInChildren<Image>(true))
-                {
-                    if (img != null && img.sprite != null && set.Contains(img.sprite)) { touched = true; break; }
-                }
-                if (!touched)
-                {
-                    foreach (SpriteRenderer sr in view.GetComponentsInChildren<SpriteRenderer>(true))
-                    {
-                        if (sr != null && sr.sprite != null && set.Contains(sr.sprite)) { touched = true; break; }
-                    }
-                }
-                if (touched) ApplyWithData(view, view.body, null);
-            }
-        }
-
-        private static void DestroyData(WoundSkinData data)
-        {
-            if (data == null) return;
-            for (int i = 0; i < data.OwnedSprites.Count; i++)
-            {
-                Sprite sp = data.OwnedSprites[i];
-                if (sp == null) continue;
-                _customSprites.Remove(sp);
-                if (sp.texture != null) UnityEngine.Object.Destroy(sp.texture);
-                UnityEngine.Object.Destroy(sp);
-            }
         }
     }
 }

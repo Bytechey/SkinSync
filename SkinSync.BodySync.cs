@@ -84,6 +84,22 @@ namespace SkinSyncMod
             ModLog.Info($"同 netId 躯体重建恢复：netId {netId} (charType {resolvedCharType}) -> {remoteSkin}");
         }
 
+        /// <summary>当本地皮肤内容（如 dialogue.json 或自定义贴图）在局内更新时，失效打包缓存并向联机对端广播新内容哈希。</summary>
+        internal static void BroadcastLocalSkinContentUpdated(string skinID)
+        {
+            if (string.IsNullOrEmpty(skinID)) return;
+            SkinPackCodec.InvalidatePackCache(skinID);
+
+            var inst = _instance;
+            if (inst == null || Settings == null || Settings.IsPassiveSyncMode) return;
+            if (!SessionConsumer.IsRunning || inst._activeSceneName == "PreGen") return;
+            if (!string.Equals(Settings.CurrentSkin.Value, skinID, System.StringComparison.Ordinal)) return;
+            if (!TryGetLocalNetId(out uint netId) || netId == 0) return;
+
+            MultiplayerSender.SendSkinChange(netId, skinID);
+            ModLog.Info($"多人模式：本地皮肤内容已更新，已广播新内容哈希 (netId {netId} -> {skinID})");
+        }
+
         private void SyncSavedOverridesOnEnter(string skin)
         {
             if (Settings == null || Settings.IsPassiveSyncMode) return;

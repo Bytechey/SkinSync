@@ -183,6 +183,44 @@ namespace SkinSyncMod
             }
         }
 
+        internal static Dictionary<string, WingPiece> LoadWingsForSkin(string skinId, string skinDir)
+        {
+            if (!string.IsNullOrEmpty(skinDir) && File.Exists(Path.Combine(skinDir, "wings.json")))
+            {
+                return LoadWings(skinDir);
+            }
+
+            var res = new Dictionary<string, WingPiece>(StringComparer.Ordinal);
+            foreach (var e in DefaultAssembly)
+            {
+                if (e.Cat != Category.Wings) continue;
+                res[e.PartName] = new WingPiece { X = e.X, Y = e.Y, Rotation = e.Rotation, ZOrder = e.ZOrder };
+            }
+
+            var pack = SkinPackCodec.GetInMemory(skinId);
+            if (pack != null)
+            {
+                foreach (var kv in pack)
+                {
+                    if (!kv.Key.Equals("wings.json", StringComparison.OrdinalIgnoreCase)
+                        || kv.Value == null || kv.Value.Length == 0)
+                    {
+                        continue;
+                    }
+                    var cfg = WingsConfigLoader.Parse(System.Text.Encoding.UTF8.GetString(kv.Value));
+                    if (cfg != null)
+                    {
+                        res["wingUL"] = ToWingPiece(cfg.WingUL);
+                        res["wingUR"] = ToWingPiece(cfg.WingUR);
+                        res["wingDL"] = ToWingPiece(cfg.WingDL);
+                        res["wingDR"] = ToWingPiece(cfg.WingDR);
+                    }
+                    break;
+                }
+            }
+            return res;
+        }
+
         internal static Dictionary<string, WingPiece> LoadWings(string skinDir)
         {
             var res = new Dictionary<string, WingPiece>(StringComparer.Ordinal);
@@ -217,12 +255,26 @@ namespace SkinSyncMod
         /// <summary>读取 PNG 文件、校验宽高上限并解码为左上原点的 RGBA8 字节数组。</summary>
         internal static Pixels LoadPng(string path)
         {
-            var p = new Pixels();
-            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return p;
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return default;
             try
             {
-                byte[] bytes = File.ReadAllBytes(path);
-                if (!SkinPackCodec.IsPngDimensionsSafe(bytes, path)) return p;
+                return LoadPngBytes(File.ReadAllBytes(path), path);
+            }
+            catch (Exception ex)
+            {
+                ModLog.Warning("preview LoadPng failed: " + path + " : " + ex.Message);
+                return default;
+            }
+        }
+
+        /// <summary>校验 PNG 字节流宽高上限并解码为左上原点的 RGBA8 字节数组，兼容内存皮肤包。</summary>
+        internal static Pixels LoadPngBytes(byte[] bytes, string label)
+        {
+            var p = new Pixels();
+            if (bytes == null || bytes.Length == 0) return p;
+            try
+            {
+                if (!SkinPackCodec.IsPngDimensionsSafe(bytes, label)) return p;
                 var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false)
                 {
                     filterMode = FilterMode.Point,
@@ -258,7 +310,7 @@ namespace SkinSyncMod
             }
             catch (Exception ex)
             {
-                ModLog.Warning("preview LoadPng failed: " + path + " : " + ex.Message);
+                ModLog.Warning("preview LoadPngBytes failed: " + label + " : " + ex.Message);
             }
             return p;
         }
