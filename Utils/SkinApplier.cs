@@ -287,11 +287,7 @@ namespace SkinSyncMod
 
             EnsureLimbDirWatcher(playerObj, bodyRef, curIsRight);
             SkinStateVersion++;
-            if (bodyRef != null)
-            {
-                WoundViewAttacher.RefreshForBody(bodyRef);
-                DialogueResolver.RefreshTalkerColorForBody(bodyRef);
-            }
+            if (bodyRef != null) WoundViewAttacher.RefreshForBody(bodyRef);
             InvokeSkinApplied(playerObj, HasWings(playerObj));
         }
 
@@ -395,11 +391,7 @@ namespace SkinSyncMod
             SanitizeClonedBodyToStock(playerObj, charType);
             SkinStateVersion++;
             Body body = playerObj.GetComponentInChildren<Body>(true);
-            if (body != null)
-            {
-                WoundViewAttacher.RefreshForBody(body);
-                DialogueResolver.RefreshTalkerColorForBody(body);
-            }
+            if (body != null) WoundViewAttacher.RefreshForBody(body);
         }
 
         /// <summary>将已套用皮肤的角色恢复为游戏原版贴图并移除模组挂载物。</summary>
@@ -411,11 +403,7 @@ namespace SkinSyncMod
             _pendingPackTargets.Remove(playerObj);
             SkinStateVersion++;
             Body body = playerObj.GetComponentInChildren<Body>(true);
-            if (body != null)
-            {
-                WoundViewAttacher.RefreshForBody(body);
-                DialogueResolver.RefreshTalkerColorForBody(body);
-            }
+            if (body != null) WoundViewAttacher.RefreshForBody(body);
             InvokeSkinApplied(playerObj, false);
         }
 
@@ -562,7 +550,6 @@ namespace SkinSyncMod
                 if (!filePath.EndsWith(".png", StringComparison.OrdinalIgnoreCase)) continue;
                 if (filePath.EndsWith(".zones.png", StringComparison.OrdinalIgnoreCase)) continue;
                 if (WoundViewAttacher.IsInsideWoundViewSubdir(basePath, filePath)) continue;
-                if (MenuPortraitConfigLoader.IsInsideMenuSubdir(basePath, filePath)) continue;
                 string fileName = Path.GetFileNameWithoutExtension(filePath);
                 if (string.IsNullOrEmpty(fileName) || dict.ContainsKey(fileName)) continue;
                 try { BuildSpriteInto(dict, fileName, File.ReadAllBytes(filePath), baseSizes); }
@@ -658,7 +645,6 @@ namespace SkinSyncMod
                 if (!kv.Key.EndsWith(".png", StringComparison.OrdinalIgnoreCase)) continue;
                 if (kv.Key.EndsWith(".zones.png", StringComparison.OrdinalIgnoreCase)) continue;
                 if (WoundViewAttacher.IsWoundViewRelPath(kv.Key)) continue;
-                if (MenuPortraitConfigLoader.IsMenuRelPath(kv.Key)) continue;
                 BuildSpriteInto(dict, Path.GetFileNameWithoutExtension(kv.Key), kv.Value, baseSizes);
             }
             return dict.Count > 0;
@@ -713,8 +699,6 @@ namespace SkinSyncMod
             ZonesConfigLoader.Invalidate(skinID);
             BloodAttacher.Invalidate(skinID);
             WoundViewAttacher.Invalidate(skinID);
-            DialogueConfigLoader.Invalidate(skinID);
-            SkinPaletteExtractor.Invalidate(skinID);
             SkinPreviewRenderer.Invalidate(skinID);
             SkinSync.InvalidateAccessoryRowsCache(skinID);
             DestroySpriteDict(retiredDict);
@@ -722,7 +706,6 @@ namespace SkinSyncMod
             foreach (var go in targets) ApplySkinToPlayer(go, skinID);
             SkinStateVersion++;
             WoundViewAttacher.RefreshAll();
-            DialogueResolver.RefreshAllTalkerColors();
         }
 
         /// <summary>清空全部已加载皮肤与血液缓存并对场景中已套用皮肤的角色重新装配。</summary>
@@ -756,15 +739,12 @@ namespace SkinSyncMod
             SkinSync.InvalidateAccessoryRowsCache(null);
             BloodAttacher.ClearCaches();
             WoundViewAttacher.ClearCaches();
-            DialogueConfigLoader.Invalidate(null);
-            MenuPortraitConfigLoader.Invalidate(null);
             ClearFittedSprites();
             for (int i = 0; i < retired.Count; i++) DestroySpriteDict(retired[i]);
 
             foreach (var kv in active) ApplySkinToPlayer(kv.Key, kv.Value);
             SkinStateVersion++;
             WoundViewAttacher.RefreshAll();
-            DialogueResolver.RefreshAllTalkerColors();
         }
 
         private static void ResetCharacterToVanillaBaseline(GameObject playerObj)
