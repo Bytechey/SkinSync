@@ -135,6 +135,8 @@ namespace SkinSyncMod
             gameObject.AddComponent<Patches.UpdateChecker>();
             gameObject.AddComponent<EquipmentHider>();
             gameObject.AddComponent<AccessoryEnforcer>();
+            // 皮肤应用完成后预热爆毛色盘：把纹理回读挪出爆毛瞬间，避免掉帧与渲染上下文冲突。
+            gameObject.AddComponent<Patches.FurPaletteWarmer>();
 
             harmony = new Harmony(PluginGuid);
             RegisterPatches();
@@ -172,6 +174,7 @@ namespace SkinSyncMod
             PatchSafely(typeof(Patches.WoundViewStartSkinPatch));
             PatchSafely(typeof(Patches.WoundViewUpdateSkinPatch));
             PatchSafely(typeof(Patches.WoundViewAddImageSkinPatch));
+            PatchSafely(typeof(Patches.FurTuftColorPatch));
             if (TogetherInstalled) StartCoroutine(InstallTogetherReceiverRoutine());
         }
 

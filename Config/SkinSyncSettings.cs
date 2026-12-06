@@ -109,7 +109,7 @@ namespace SkinSyncMod
             RequireEquipmentForAccessories = config.Bind("Visual", "RequireEquipmentForAccessories", false,
                 "配件 accessories.json 中配了 requireWornSlot 时，玩家未穿戴对应装备 slot 则隐藏该配件。关闭此开关让配件无视依赖永远显示。");
 
-            RenderCustomBlood = config.Bind("Visual", "RenderCustomBlood", false,
+            RenderCustomBlood = config.Bind("Visual", "RenderCustomBlood", true,
                 "是否按皮肤 blood.json 渲染自定义血液（受伤血色 / 流血 / 落地血迹 / 爆血 / 呕吐）。关闭时全部回退游戏默认并停止每帧扫描。");
 
             TailDeformEnabled = config.Bind("Visual", "TailDeformEnabled", true,
@@ -159,10 +159,11 @@ namespace SkinSyncMod
 
             EnableSkinPackSync = config.Bind("Experimental", "EnableSkinPackSync", true,
                 "缺少其他玩家使用的皮肤时，自动从持有方拉取皮肤包到临时会话缓存。");
-            SkinPackPersistOnDisk = config.Bind("Experimental", "SkinPackPersistOnDisk", false,
-                "接收到的皮肤包永久写入 plugins/CustomSprites/；关闭时仅写入 BepInEx/cache/SkinSync_SyncCache/ 临时会话缓存并在下次启动清理。");
-            AllowPeersPersistMyPack = config.Bind("Experimental", "AllowPeersPersistMyPack", true,
-                "允许接收到本机皮肤包的玩家将其永久落盘到 CustomSprites。");
+            SkinPackPersistOnDisk = config.Bind("Experimental", "SkinPackPersistOnDisk", true,
+                "接收到的皮肤包永久写入 plugins/CustomSprites/_received/<hash>/（按内容哈希分目录，互不覆盖）；"
+                + "关闭时仅留在内存与临时会话缓存，下次启动清理。");
+            AllowPeersPersistMyPack = config.Bind("Experimental", "AllowPeersPersistMyPack", false,
+                "允许接收到本机皮肤包的玩家将其永久落盘。默认关闭，避免他人的皮肤目录被持久化写入。");
 
             _accessoryOverrides = config.Bind("Session", "AccessoryOverrides", "",
                 "配件覆盖。格式：每条 \"skin|accId=k1=v1,k2=v2,...\" 用分号分隔。");

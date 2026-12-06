@@ -21,6 +21,15 @@ namespace SkinSyncMod.Resolve
             Sprite hit = SidedSpriteLookup.Find(skin, gameSpriteName, side, isRight);
             if (hit != null) return Make(hit, ResolveOrigin.Native, currentCharType);
 
+            // 通用名回退：剥掉角色名前缀（experiment / dune / milky …），
+            // 让 "HeadBack.png" 这类角色无关命名也能命中，一套图适配全部角色。
+            // 排在原生名之后，所以包里同时存在两种命名时仍以原生名为准。
+            if (TryStripCharacterPrefix(gameSpriteName, out string genericName))
+            {
+                hit = SidedSpriteLookup.Find(skin, genericName, side, isRight);
+                if (hit != null) return Make(hit, ResolveOrigin.GenericStripped, currentCharType);
+            }
+
             if (!CharacterCatalog.TryFindPartBySpriteName(gameSpriteName, out string partKey, out int ownerCharType))
                 return ResolveOutcome.Miss();
 
@@ -44,6 +53,28 @@ namespace SkinSyncMod.Resolve
             }
 
             return ResolveOutcome.Miss();
+        }
+
+        /// <summary>
+        /// 剥离原生 sprite 名前面的小写角色前缀：<c>experimentHeadBack</c> → <c>HeadBack</c>。
+        /// </summary>
+        /// <remarks>
+        /// 只剥"开头连续小写字母、且剥完以大写字母开头"的前缀，
+        /// 因此 <c>HeadBack</c>（本来就没有前缀）不会被误剥，
+        /// 而 <c>duneUpTorso</c>、<c>milkyHead</c> 都能得到通用名。
+        /// 不写死具体角色名，游戏新增角色同样适用。
+        /// </remarks>
+        private static bool TryStripCharacterPrefix(string spriteName, out string stripped)
+        {
+            stripped = null;
+
+            int i = 0;
+            while (i < spriteName.Length && char.IsLower(spriteName[i])) i++;
+            if (i == 0 || i >= spriteName.Length) return false;
+            if (!char.IsUpper(spriteName[i])) return false;
+
+            stripped = spriteName.Substring(i);
+            return stripped.Length >= 3;
         }
 
         private static ResolveOutcome Make(Sprite sprite, ResolveOrigin origin, int ownerCharType)

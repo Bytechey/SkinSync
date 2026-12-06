@@ -7,5 +7,8 @@ namespace SkinSyncMod.Resolve
         Native = 1,
         Generic = 2,
         CrossCharacter = 3,
+
+        /// <summary>去掉角色名前缀后的通用名命中，例如 experimentHeadBack → HeadBack。</summary>
+        GenericStripped = 4,
     }
 }
