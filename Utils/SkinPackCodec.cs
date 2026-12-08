@@ -300,15 +300,17 @@ namespace SkinSyncMod
         {
             if (string.IsNullOrEmpty(baseDir) || !Directory.Exists(baseDir)) return null;
 
+            bool isReceivedRelayed = IsInsideReceivedPackRoot(baseDir);
+            bool excludeHousekeeping = !isReceivedRelayed;
             var files = new List<KeyValuePair<string, byte[]>>();
-            if (!TryCollectFiles(baseDir, "*.png", files)) return null;
-            if (!TryCollectFiles(baseDir, "*.zones.json", files)) return null;
+            if (!TryCollectFiles(baseDir, "*.png", files, excludeHousekeeping)) return null;
+            if (!TryCollectFiles(baseDir, "*.zones.json", files, excludeHousekeeping)) return null;
             if (!TryAppendRootJson(baseDir, "baseSizes.json", files)) return null;
             if (!TryAppendRootJson(baseDir, "blood.json", files)) return null;
             if (!TryAppendRootJson(baseDir, "accessories.json", files)) return null;
             if (!TryAppendRootJson(baseDir, "wings.json", files)) return null;
             // 纯核心主机从 _received/<hash> 磁盘中继重打包时保留扩展白名单 JSON，避免与原包内容哈希失配。
-            if (IsInsideReceivedPackRoot(baseDir))
+            if (isReceivedRelayed)
             {
                 if (!TryAppendRootJson(baseDir, "dialogue.json", files)) return null;
                 if (!TryAppendRootJson(baseDir, "woundview.json", files)) return null;
@@ -377,11 +379,17 @@ namespace SkinSyncMod
             }
         }
 
-        private static bool TryCollectFiles(string baseDir, string pattern, List<KeyValuePair<string, byte[]>> files)
+        private static bool TryCollectFiles(
+            string baseDir,
+            string pattern,
+            List<KeyValuePair<string, byte[]>> files,
+            bool excludeHousekeeping)
         {
             foreach (string fp in Directory.GetFiles(baseDir, pattern, SearchOption.AllDirectories))
             {
                 string rel = MakeRelative(baseDir, fp);
+                // 仅本机自有皮肤打包时跳过 backups/ 与 layers/；_received/<hash> 磁盘中继原样保留以保证内容哈希一致。
+                if (excludeHousekeeping && SkinPathResolver.IsExcludedSkinRelPath(rel)) continue;
                 if (!IsSafeRelPath(rel)) continue;
                 byte[] bytes;
                 try { bytes = File.ReadAllBytes(fp); }

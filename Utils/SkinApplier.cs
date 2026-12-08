@@ -550,6 +550,7 @@ namespace SkinSyncMod
                 if (!filePath.EndsWith(".png", StringComparison.OrdinalIgnoreCase)) continue;
                 if (filePath.EndsWith(".zones.png", StringComparison.OrdinalIgnoreCase)) continue;
                 if (WoundViewAttacher.IsInsideWoundViewSubdir(basePath, filePath)) continue;
+                if (SkinPathResolver.IsInsideMenuSubdir(basePath, filePath)) continue;
                 string fileName = Path.GetFileNameWithoutExtension(filePath);
                 if (string.IsNullOrEmpty(fileName) || dict.ContainsKey(fileName)) continue;
                 try { BuildSpriteInto(dict, fileName, File.ReadAllBytes(filePath), baseSizes); }
@@ -640,11 +641,21 @@ namespace SkinSyncMod
                 if (kv.Key.EndsWith("baseSizes.json", StringComparison.OrdinalIgnoreCase))
                     baseSizes = BaseSizesLoader.ParseContent(Encoding.UTF8.GetString(kv.Value));
             }
+            var orderedEntries = new List<KeyValuePair<string, byte[]>>(pack.Count);
             foreach (var kv in pack)
             {
                 if (!kv.Key.EndsWith(".png", StringComparison.OrdinalIgnoreCase)) continue;
                 if (kv.Key.EndsWith(".zones.png", StringComparison.OrdinalIgnoreCase)) continue;
+                if (SkinPathResolver.IsExcludedSkinRelPath(kv.Key)) continue;
                 if (WoundViewAttacher.IsWoundViewRelPath(kv.Key)) continue;
+                if (SkinPathResolver.IsMenuRelPath(kv.Key)) continue;
+                orderedEntries.Add(kv);
+            }
+            // 与磁盘加载保持一致的目录优先级，防止内存包中非常规子目录的同名 PNG 遮蔽标准目录贴图。
+            orderedEntries.Sort((a, b) => SkinPathResolver.CompareSkinRelPathPriority(a.Key, b.Key));
+            for (int i = 0; i < orderedEntries.Count; i++)
+            {
+                var kv = orderedEntries[i];
                 BuildSpriteInto(dict, Path.GetFileNameWithoutExtension(kv.Key), kv.Value, baseSizes);
             }
             return dict.Count > 0;

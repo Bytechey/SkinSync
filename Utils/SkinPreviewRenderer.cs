@@ -477,14 +477,17 @@ namespace SkinSyncMod
 
                 char side = entry.ZOrder >= 0 ? 'F' : 'B';
                 string actualBase = ResolveActualPartName(skinDir, entry.Cat, entry.PartName);
-                string sided = SidedCandidateNameByLemma(actualBase, side);
                 Pixels pix = default;
-                bool usedSided = false;
+                string renderedName = actualBase;
 
-                if (!string.IsNullOrEmpty(sided))
+                foreach (string candidate in EnumerateSidedCandidatesByLemma(actualBase, side))
                 {
-                    pix = LoadPngCached(Path.Combine(skinDir, CategoryDir(entry.Cat), sided + ".png"), pixelCache);
-                    usedSided = pix.W > 0;
+                    pix = LoadPngCached(Path.Combine(skinDir, CategoryDir(entry.Cat), candidate + ".png"), pixelCache);
+                    if (pix.W > 0)
+                    {
+                        renderedName = candidate;
+                        break;
+                    }
                 }
                 if (pix.W == 0)
                 {
@@ -497,7 +500,6 @@ namespace SkinSyncMod
                 BlitWithRotation(canvas, CompositeW, CompositeH, pix.Rgba, pix.W, pix.H,
                     centerX, centerY, effRot, entry.FlipX);
 
-                string renderedName = usedSided ? sided : actualBase;
                 SkinPreviewZones.Render(canvas, CompositeW, CompositeH,
                     skinDir, CategoryDir(entry.Cat), renderedName,
                     pix.W, pix.H, centerX, centerY, effRot, entry.FlipX, 0f);
@@ -505,19 +507,39 @@ namespace SkinSyncMod
             return canvas;
         }
 
-        private static string SidedCandidateNameByLemma(string actualBase, char side)
+        /// <summary>按词干生成侧向贴图候选：后侧 B 对支持 Dune *Alt 的四肢（含 Hand）优先查 *Alt 再查 *B。</summary>
+        private static IEnumerable<string> EnumerateSidedCandidatesByLemma(string actualBase, char side)
         {
-            if (side != 'F' && side != 'B') return null;
-            string[] lemmas = { "UpArm", "DownArm", "Thigh", "Crus", "Foot" };
-            foreach (var l in lemmas)
+            if (string.IsNullOrEmpty(actualBase) || (side != 'F' && side != 'B')) yield break;
+            if (actualBase.EndsWith("Alt", StringComparison.OrdinalIgnoreCase)) yield break;
+
+            bool isDuneBase = actualBase.StartsWith("dune", StringComparison.OrdinalIgnoreCase);
+            string[] altLemmas = { "UpArm", "DownArm", "Hand", "Thigh" };
+            for (int i = 0; i < altLemmas.Length; i++)
             {
-                if (actualBase.EndsWith(l, StringComparison.OrdinalIgnoreCase)) return actualBase + side;
+                if (actualBase.EndsWith(altLemmas[i], StringComparison.OrdinalIgnoreCase))
+                {
+                    // 仅 Dune 原生后侧四肢采用 *Alt 命名，避免无前缀通用包同时存在 UpArm/UpArmAlt 时与游戏内表现分叉。
+                    if (side == 'B' && isDuneBase) yield return actualBase + "Alt";
+                    yield return actualBase + side;
+                    yield break;
+                }
             }
+
+            string[] sideOnlyLemmas = { "Crus", "Foot" };
+            for (int i = 0; i < sideOnlyLemmas.Length; i++)
+            {
+                if (actualBase.EndsWith(sideOnlyLemmas[i], StringComparison.OrdinalIgnoreCase))
+                {
+                    yield return actualBase + side;
+                    yield break;
+                }
+            }
+
             if (actualBase.Equals("mildownarm", StringComparison.OrdinalIgnoreCase))
             {
-                return actualBase + side;
+                yield return actualBase + side;
             }
-            return null;
         }
 
         private static string ResolveActualPartName(string skinDir, Category cat, string defaultName)
@@ -572,34 +594,123 @@ namespace SkinSyncMod
             private static Dictionary<string, string> BuildMap(string catDir)
             {
                 var map = new Dictionary<string, string>(StringComparer.Ordinal);
+                var rank = new Dictionary<string, int>(StringComparer.Ordinal);
                 if (!Directory.Exists(catDir)) return map;
                 string[] lemmas = { "UpArm", "DownArm", "HandF", "HandB", "Hand", "Thigh", "Crus", "Foot", "UpTorso", "DownTorso", "HeadBack", "Head", "Tail", "Nosebleed" };
                 string[] eyeLemmas = { "EyeOpen", "EyeClosed", "EyeHalfClosed", "EyeSad", "EyeHappy", "EyeScared", "EyePanic", "EyeLookBack", "EyeGone", "EyeGoneHealed" };
+                string[] altDerivedLemmas = { "UpArm", "DownArm", "Thigh" };
+                string[] sideDerivedLemmas = { "UpArm", "DownArm", "Thigh", "Crus", "Foot" };
+
                 foreach (var f in Directory.GetFiles(catDir, "*.png"))
                 {
                     if (f.EndsWith(".zones.png", StringComparison.OrdinalIgnoreCase)) continue;
                     string name = Path.GetFileNameWithoutExtension(f);
                     if (string.IsNullOrEmpty(name) || name.StartsWith("R_", StringComparison.OrdinalIgnoreCase)) continue;
-                    if (!map.ContainsKey("UpTorso") && name.Equals("milkytorso", StringComparison.OrdinalIgnoreCase))
+                    if (name.Equals("milkytorso", StringComparison.OrdinalIgnoreCase))
                     {
-                        map["UpTorso"] = name;
+                        TryPut(map, rank, "UpTorso", name, 0);
                         continue;
                     }
-                    if (!map.ContainsKey("DownArm") && name.Equals("mildownarm", StringComparison.OrdinalIgnoreCase))
+                    if (name.Equals("mildownarm", StringComparison.OrdinalIgnoreCase))
                     {
-                        map["DownArm"] = name;
+                        TryPut(map, rank, "DownArm", name, 0);
                         continue;
                     }
+                    if (name.EndsWith("HandAlt", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // 物种前缀（如 duneHandAlt）优先于无前缀 HandB，无前缀 HandAlt 仅作低优兜底。
+                        TryPut(map, rank, "HandB", name, name.Length > "HandAlt".Length ? 0 : 2);
+                        continue;
+                    }
+                    if (name.Equals("duneEyes", StringComparison.OrdinalIgnoreCase))
+                    {
+                        TryPut(map, rank, "EyeOpen", name, 0);
+                        continue;
+                    }
+
+                    bool matchedDirect = false;
                     foreach (var l in lemmas)
                     {
-                        if (!map.ContainsKey(l) && name.EndsWith(l, StringComparison.OrdinalIgnoreCase)) { map[l] = name; break; }
+                        if (name.EndsWith(l, StringComparison.OrdinalIgnoreCase))
+                        {
+                            // 物种前缀名（如 duneUpArm / experimentHandB）优先于无前缀通用名（UpArm / HandB）。
+                            TryPut(map, rank, l, name, name.Length > l.Length ? 0 : 1);
+                            matchedDirect = true;
+                            break;
+                        }
                     }
+                    if (matchedDirect) continue;
+
                     foreach (var l in eyeLemmas)
                     {
-                        if (!map.ContainsKey(l) && name.EndsWith(l, StringComparison.OrdinalIgnoreCase)) { map[l] = name; break; }
+                        if (name.EndsWith(l, StringComparison.OrdinalIgnoreCase))
+                        {
+                            TryPut(map, rank, l, name, name.Length > l.Length ? 0 : 1);
+                            matchedDirect = true;
+                            break;
+                        }
+                    }
+                    if (matchedDirect) continue;
+
+                    // 仅有后侧或单侧图（如仅有 duneUpArmAlt.png 或 UpArmB.png、无基名图）时剥后缀反推基名，避免预览漏图。
+                    if (name.Length > 3 && name.EndsWith("Alt", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string stem = name.Substring(0, name.Length - 3);
+                        if (stem.StartsWith("dune", StringComparison.OrdinalIgnoreCase))
+                        {
+                            foreach (var l in altDerivedLemmas)
+                            {
+                                if (stem.EndsWith(l, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    TryPut(map, rank, l, stem, 2);
+                                    break;
+                                }
+                            }
+                        }
+                        continue;
+                    }
+
+                    if (name.Length >= 4)
+                    {
+                        char tail = char.ToUpperInvariant(name[name.Length - 1]);
+                        if (tail == 'F' || tail == 'B')
+                        {
+                            string stem = name.Substring(0, name.Length - 1);
+                            if (stem.Equals("mildownarm", StringComparison.OrdinalIgnoreCase))
+                            {
+                                TryPut(map, rank, "DownArm", stem, 2);
+                            }
+                            else
+                            {
+                                foreach (var l in sideDerivedLemmas)
+                                {
+                                    if (stem.EndsWith(l, StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        TryPut(map, rank, l, stem, stem.Length > l.Length ? 2 : 3);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
+                // 兼容 Dune（duneHand / duneHandAlt）与无前缀通用包（Hand）：让 DefaultAssembly 的 HandF / HandB 槽位不落空。
+                if (map.TryGetValue("Hand", out string handBase))
+                {
+                    int handFallbackRank = handBase.Length > "Hand".Length ? 2 : 3;
+                    TryPut(map, rank, "HandF", handBase, handFallbackRank);
+                    TryPut(map, rank, "HandB", handBase, handFallbackRank);
+                }
                 return map;
+            }
+
+            private static void TryPut(Dictionary<string, string> map, Dictionary<string, int> rank, string key, string value, int priority)
+            {
+                if (!rank.TryGetValue(key, out int existing) || priority < existing)
+                {
+                    map[key] = value;
+                    rank[key] = priority;
+                }
             }
         }
 

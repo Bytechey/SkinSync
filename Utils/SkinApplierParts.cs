@@ -220,7 +220,7 @@ namespace SkinSyncMod
             char lastChar = limbName.Length > 0 ? limbName[limbName.Length - 1] : '\0';
             char side = (lastChar == 'F' || lastChar == 'B') ? lastChar : '\0';
 
-            var outcome = Resolve.SkinResolver.ResolveByName(baseSprite, dict, charType, side, isRight);
+            var outcome = Resolve.SkinResolver.ResolveByName(baseSprite, dict, charType, side, isRight, limbName);
             renderer.sprite = outcome.Hit ? FitToTarget(outcome.Sprite, reference, scale) : reference;
             return outcome.Hit;
         }
@@ -384,7 +384,7 @@ namespace SkinSyncMod
             Sprite reference = _originalTailSprites.TryGetValue(id, out var orig) ? orig : renderer.sprite;
             if (reference == null) return;
 
-            var outcome = Resolve.SkinResolver.ResolveByName(reference.name, dict, charType, '\0', isRight);
+            var outcome = Resolve.SkinResolver.ResolveByName(reference.name, dict, charType, '\0', isRight, Character.PartKeyNames.Tail);
             renderer.sprite = outcome.Hit ? FitToTarget(outcome.Sprite, reference, scale) : reference;
         }
 

@@ -129,20 +129,29 @@ namespace SkinSyncMod
             configJson = null;
             string maskTarget = spriteName + ".zones.png";
             string cfgTarget = spriteName + ".zones.json";
+            string cfgRelPath = null;
             byte[] cfgBytes = null;
             foreach (var kv in memPack)
             {
+                // 跳过 backups/layers 并在同名 zones 文件冲突时按目录优先级择优，与磁盘加载语义保持一致。
+                if (SkinPathResolver.IsExcludedSkinRelPath(kv.Key)) continue;
                 string fileName = Path.GetFileName(kv.Key);
-                if (maskBytes == null && string.Equals(fileName, maskTarget, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(fileName, maskTarget, StringComparison.OrdinalIgnoreCase))
                 {
-                    maskRelPath = kv.Key;
-                    maskBytes = kv.Value;
+                    if (maskBytes == null || SkinPathResolver.CompareSkinRelPathPriority(kv.Key, maskRelPath) < 0)
+                    {
+                        maskRelPath = kv.Key;
+                        maskBytes = kv.Value;
+                    }
                 }
-                else if (cfgBytes == null && string.Equals(fileName, cfgTarget, StringComparison.OrdinalIgnoreCase))
+                else if (string.Equals(fileName, cfgTarget, StringComparison.OrdinalIgnoreCase))
                 {
-                    cfgBytes = kv.Value;
+                    if (cfgBytes == null || SkinPathResolver.CompareSkinRelPathPriority(kv.Key, cfgRelPath) < 0)
+                    {
+                        cfgRelPath = kv.Key;
+                        cfgBytes = kv.Value;
+                    }
                 }
-                if (maskBytes != null && cfgBytes != null) break;
             }
             if (maskBytes == null || cfgBytes == null) return false;
             configJson = Encoding.UTF8.GetString(cfgBytes);

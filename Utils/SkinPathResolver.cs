@@ -12,6 +12,14 @@ namespace SkinSyncMod
         private static readonly Dictionary<string, bool> _localCustomCache = new Dictionary<string, bool>(StringComparer.Ordinal);
         private static readonly Dictionary<string, string[]> _dirFilesCache = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
         private static readonly string[] _markerDirs = { "Body", "Head", "Wings", "Accessories", "Blood" };
+        private static readonly HashSet<string> _standardTopDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "Body", "Head", "Wings", "Accessories", "Blood", "WoundView",
+        };
+        private static readonly HashSet<string> _excludedTopDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "backups", "layers",
+        };
         private static readonly HashSet<string> _reservedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "CON", "PRN", "AUX", "NUL",
@@ -128,7 +136,65 @@ namespace SkinSyncMod
                 && HasAnyContent(directDir);
         }
 
-        /// <summary>返回并缓存指定皮肤目录下的全部文件路径列表；目录不存在或访问异常时缓存空数组。</summary>
+        /// <summary>判断皮肤相对路径是否位于 backups/ 或 layers/ 之下（编辑器图层 sidecar 与旧版备份永不参与加载或打包）。</summary>
+        internal static bool IsExcludedSkinRelPath(string relPath)
+        {
+            if (string.IsNullOrEmpty(relPath)) return false;
+            string norm = relPath.Replace('\\', '/').TrimStart('/');
+            int slash = norm.IndexOf('/');
+            if (slash <= 0) return false;
+            return _excludedTopDirs.Contains(norm.Substring(0, slash));
+        }
+
+        /// <summary>判断相对路径是否位于 Menu/ 子目录下（避免菜单/立绘素材混入身体贴图字典）。</summary>
+        internal static bool IsMenuRelPath(string relPath)
+        {
+            if (string.IsNullOrEmpty(relPath)) return false;
+            string norm = relPath.Replace('\\', '/').TrimStart('/');
+            return norm.StartsWith("Menu/", StringComparison.OrdinalIgnoreCase)
+                || norm.IndexOf("/Menu/", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        /// <summary>判断磁盘路径相对于皮肤根目录是否位于 Menu/ 子目录下。</summary>
+        internal static bool IsInsideMenuSubdir(string baseDir, string fullPath)
+        {
+            if (string.IsNullOrEmpty(baseDir) || string.IsNullOrEmpty(fullPath)) return false;
+            string normBase = baseDir.TrimEnd('/', '\\');
+            string rel = fullPath.Length > normBase.Length
+                ? fullPath.Substring(normBase.Length).TrimStart('/', '\\')
+                : Path.GetFileName(fullPath);
+            return IsMenuRelPath(rel);
+        }
+
+        /// <summary>计算皮肤相对路径的加载优先级：顶层文件 &lt; 标准子目录 &lt; 其他嵌套目录（按深度由浅到深）。</summary>
+        internal static int GetSkinRelPathPriority(string relPath)
+        {
+            if (string.IsNullOrEmpty(relPath)) return int.MaxValue;
+            string norm = relPath.Replace('\\', '/').TrimStart('/');
+            int firstSlash = norm.IndexOf('/');
+            if (firstSlash < 0) return 0;
+
+            int depth = 0;
+            for (int i = 0; i < norm.Length; i++)
+            {
+                if (norm[i] == '/') depth++;
+            }
+
+            string topDir = norm.Substring(0, firstSlash);
+            return (_standardTopDirs.Contains(topDir) ? 100 : 1000) + depth;
+        }
+
+        /// <summary>稳定比较两条皮肤相对路径的加载优先级，确保顶层与标准目录文件永远优先于残留旧子目录同名文件。</summary>
+        internal static int CompareSkinRelPathPriority(string relA, string relB)
+        {
+            int cmp = GetSkinRelPathPriority(relA).CompareTo(GetSkinRelPathPriority(relB));
+            if (cmp != 0) return cmp;
+            cmp = StringComparer.OrdinalIgnoreCase.Compare(relA ?? string.Empty, relB ?? string.Empty);
+            if (cmp != 0) return cmp;
+            return StringComparer.Ordinal.Compare(relA ?? string.Empty, relB ?? string.Empty);
+        }
+
+        /// <summary>返回并缓存指定皮肤目录下的有效文件路径列表（过滤 backups/layers 并按目录优先级稳定排序）。</summary>
         internal static IReadOnlyList<string> GetSkinFiles(string skinDir)
         {
             if (string.IsNullOrEmpty(skinDir)) return Array.Empty<string>();
@@ -157,7 +223,21 @@ namespace SkinSyncMod
             {
                 try
                 {
-                    files = Directory.GetFiles(normalized, "*", SearchOption.AllDirectories);
+                    string[] rawFiles = Directory.GetFiles(normalized, "*", SearchOption.AllDirectories);
+                    var items = new List<KeyValuePair<string, string>>(rawFiles.Length);
+                    for (int i = 0; i < rawFiles.Length; i++)
+                    {
+                        string fp = rawFiles[i];
+                        string rel = fp.Length > normalized.Length
+                            ? fp.Substring(normalized.Length).TrimStart('/', '\\').Replace('\\', '/')
+                            : Path.GetFileName(fp);
+                        if (IsExcludedSkinRelPath(rel)) continue;
+                        items.Add(new KeyValuePair<string, string>(rel, fp));
+                    }
+                    // 优先返回顶层与标准目录，彻底避免旧版 default/slot1/a_old 等嵌套子目录靠 dict.ContainsKey 遮蔽真实贴图。
+                    items.Sort((a, b) => CompareSkinRelPathPriority(a.Key, b.Key));
+                    files = new string[items.Count];
+                    for (int i = 0; i < items.Count; i++) files[i] = items[i].Value;
                 }
                 catch
                 {
@@ -191,8 +271,13 @@ namespace SkinSyncMod
         {
             try
             {
-                foreach (string fp in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
+                string normalized = Path.GetFullPath(dir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                foreach (string fp in Directory.EnumerateFiles(normalized, "*", SearchOption.AllDirectories))
                 {
+                    string rel = fp.Length > normalized.Length
+                        ? fp.Substring(normalized.Length).TrimStart('/', '\\').Replace('\\', '/')
+                        : Path.GetFileName(fp);
+                    if (IsExcludedSkinRelPath(rel)) continue;
                     if (fp.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
                         || fp.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
                     {
@@ -211,7 +296,12 @@ namespace SkinSyncMod
             string[] pngs = Directory.GetFiles(dir, "*.png", SearchOption.TopDirectoryOnly);
             if (pngs.Length > 0) return dir;
             string[] subs = Directory.GetDirectories(dir);
-            if (subs.Length == 1 && HasMarker(subs[0])) return subs[0];
+            if (subs.Length == 1)
+            {
+                string subName = Path.GetFileName(subs[0]);
+                // 禁止将仅剩的 backups/ 或 layers/ 目录展开为真实皮肤根目录。
+                if (!_excludedTopDirs.Contains(subName) && HasMarker(subs[0])) return subs[0];
+            }
             return dir;
         }
 

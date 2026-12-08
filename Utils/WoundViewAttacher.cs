@@ -621,6 +621,7 @@ namespace SkinSyncMod
 
             foreach (var kv in pack)
             {
+                if (SkinPathResolver.IsExcludedSkinRelPath(kv.Key)) continue;
                 if (kv.Key.EndsWith("baseSizes.json", StringComparison.OrdinalIgnoreCase))
                 {
                     data.BaseSizes = BaseSizesLoader.ParseContent(Encoding.UTF8.GetString(kv.Value));
@@ -629,13 +630,13 @@ namespace SkinSyncMod
 
             foreach (var kv in pack)
             {
-                if (!IsPngSpriteCandidate(kv.Key) || !IsWoundViewRelPath(kv.Key)) continue;
+                if (SkinPathResolver.IsExcludedSkinRelPath(kv.Key) || !IsPngSpriteCandidate(kv.Key) || !IsWoundViewRelPath(kv.Key)) continue;
                 TryBuildSprite(kv.Key, null, kv.Value, data);
             }
 
             foreach (var kv in pack)
             {
-                if (!IsPngSpriteCandidate(kv.Key) || IsWoundViewRelPath(kv.Key) || IsMenuRelPath(kv.Key)) continue;
+                if (SkinPathResolver.IsExcludedSkinRelPath(kv.Key) || !IsPngSpriteCandidate(kv.Key) || IsWoundViewRelPath(kv.Key) || IsMenuRelPath(kv.Key)) continue;
                 string name = Path.GetFileNameWithoutExtension(kv.Key);
                 if (!KnownWoundSpriteNames.Contains(name)) continue;
                 TryBuildSprite(kv.Key, null, kv.Value, data);

@@ -7,26 +7,51 @@ namespace SkinSyncMod.Resolve
     internal static class SidedSpriteLookup
     {
         internal static Sprite Find(Dictionary<string, Sprite> dict, string baseName, char side, bool isRight)
+            => TryFind(dict, baseName, side, isRight, out Sprite hit, out _) ? hit : null;
+
+        /// <summary>按左右朝向与前后侧优先级查找贴图并返回命中的字典键，避免额外触发 Unity 原生属性调用。</summary>
+        internal static bool TryFind(
+            Dictionary<string, Sprite> dict,
+            string baseName,
+            char side,
+            bool isRight,
+            out Sprite sprite,
+            out string matchedKey)
         {
-            if (dict == null || string.IsNullOrEmpty(baseName)) return null;
+            sprite = null;
+            matchedKey = null;
+            if (dict == null || string.IsNullOrEmpty(baseName)) return false;
 
             bool hasSide = side == 'F' || side == 'B';
 
             if (isRight)
             {
-                if (hasSide && dict.TryGetValue("R_" + baseName + side, out var a)) return a;
-                if (dict.TryGetValue("R_" + baseName, out var b)) return b;
+                if (hasSide && TryHit(dict, "R_" + baseName + side, out sprite, out matchedKey)) return true;
+                if (TryHit(dict, "R_" + baseName, out sprite, out matchedKey)) return true;
             }
-            if (hasSide && dict.TryGetValue(baseName + side, out var c)) return c;
-            if (dict.TryGetValue(baseName, out var d)) return d;
+            if (hasSide && TryHit(dict, baseName + side, out sprite, out matchedKey)) return true;
+            if (TryHit(dict, baseName, out sprite, out matchedKey)) return true;
 
             if (hasSide)
             {
                 char opposite = side == 'F' ? 'B' : 'F';
-                if (isRight && dict.TryGetValue("R_" + baseName + opposite, out var e)) return e;
-                if (dict.TryGetValue(baseName + opposite, out var f)) return f;
+                if (isRight && TryHit(dict, "R_" + baseName + opposite, out sprite, out matchedKey)) return true;
+                if (TryHit(dict, baseName + opposite, out sprite, out matchedKey)) return true;
             }
-            return null;
+            return false;
+        }
+
+        private static bool TryHit(Dictionary<string, Sprite> dict, string key, out Sprite sprite, out string matchedKey)
+        {
+            // 使用 Unity 重载判活（sprite != null），防止已 Destroy 的悬空引用提前截断低优先级回退。
+            if (dict.TryGetValue(key, out sprite) && sprite != null)
+            {
+                matchedKey = key;
+                return true;
+            }
+            sprite = null;
+            matchedKey = null;
+            return false;
         }
     }
 }
