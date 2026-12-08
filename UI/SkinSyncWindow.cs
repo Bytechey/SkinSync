@@ -175,12 +175,10 @@ namespace SkinSyncMod
                 GUI.matrix = Matrix4x4.Scale(new Vector3(_drawScale, _drawScale, 1f));
                 _rect = GUI.ModalWindow(WindowId, _rect, DrawContent, "");
             }
-            catch (ExitGUIException)
-            {
-                throw;
-            }
             catch (Exception ex)
             {
+                // 单 catch 透传 ExitGUIException，规避 HarmonyX 2.9.0 DMD 重写并列 catch 块时的异常吞噬缺陷
+                if (ex is ExitGUIException) throw;
                 ModLog.Warning($"SkinSyncWindow.Draw 失败：{ex}");
                 ClosePanel();
             }
@@ -326,12 +324,10 @@ namespace SkinSyncMod
                 // 拖拽区必须在缩放控件左边缘之前截止，防止覆盖缩放按钮与关闭按钮抢走点击事件
                 GUI.DragWindow(new Rect(0f, 0f, Mathf.Max(80f, scaleGroupLeftX - 8f), TitleBarHeight));
             }
-            catch (ExitGUIException)
-            {
-                throw;
-            }
             catch (Exception ex)
             {
+                // 单 catch 透传 ExitGUIException，规避 HarmonyX 2.9.0 DMD 重写并列 catch 块时把 GUIUtility.ExitGUI 误判为异常关窗
+                if (ex is ExitGUIException) throw;
                 ModLog.Warning($"SkinSyncWindow.DrawContent 异常：{ex}");
                 ClosePanel();
             }

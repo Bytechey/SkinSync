@@ -370,8 +370,12 @@ namespace SkinSyncMod
                 _overlay.Draw(_openWindowAction);
                 _window.Draw();
             }
-            catch (ExitGUIException) { throw; }
-            catch (System.Exception ex) { ModLog.Warning($"SkinSync.OnGUI 异常：{ex.Message}"); }
+            catch (System.Exception ex)
+            {
+                // 单 catch 判断而非并列 catch (ExitGUIException)，规避 HarmonyX 2.9.0 DMD 重写多 catch 块时将 rethrow 吞入下层 catch (Exception)
+                if (ex is ExitGUIException) throw;
+                ModLog.Warning($"SkinSync.OnGUI 异常：{ex.Message}");
+            }
         }
 
         private void OnDisable()
