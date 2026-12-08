@@ -18,10 +18,8 @@ Casualties Unknown/
             │   ├── Body/
             │   ├── Head/
             │   ├── Wings/
-            │   ├── Accessories/
             │   ├── Blood/
             │   ├── wings.json
-            │   ├── accessories.json
             │   ├── blood.json
             │   └── baseSizes.json
             └── MySkinB/
@@ -54,10 +52,7 @@ Casualties Unknown/
 | --- | --- |
 | `Body/`、`Head/` | 放躯干四肢、尾巴和脸部表情 `.png`。实际加载是递归扫整个皮肤目录并按无后缀文件名匹配（不区分大小写），分目录主要是方便管理。 |
 | `Wings/`、`wings.json` | 放 `wingUL`、`wingDL`、`wingUR`、`wingDR` 四片翅膀图，`wings.json` 调偏移、角度和层级；没放图就不挂翅膀。 |
-| `WoundView/` | 放健康检查面板（`H` 键）的头像轮廓与肌肉伤势贴图（如 `headoutline`、`headMiddle`、`thoraxOutline` 等），自动按原版框体比例缩放并保留彩色肌肉立绘不被底色染黑；联机查看队友伤势时自动显示对应队友的皮肤。 |
-| `Accessories/`、`accessories.json` | 往肢体上挂衣服或饰品，支持 `secondaryLimbs` 把一件衣服拆到大小臂等多个关节跟着动。 |
 | `Blood/`、`blood.json` | 改肢体血迹、喷血粒子、流鼻血和吐血的配色、贴图、发光或序列帧。默认关闭以省帧数，需要时去面板 "设置 -> 视觉" 里打开。 |
-| `*.zones.png`、`*.zones.json` | 跟部件贴图同名的遮罩图和特效配置，用来在身体指定像素区域挂 URP 2D 灯光（含呼吸闪烁）、粒子发射器或序列帧。 |
 | `baseSizes.json` | 高清画布的基准尺寸表，用来换算贴图像素密度。 |
 
 配件系统现在在正式版默认开放。在面板的 "当前角色设置" 页可以单独开关每个配件，也能直接调整 X/Y 像素偏移、旋转角和前后层级。如果配件在 `accessories.json` 里填了 `requireWornSlot`，打开槽位联动后只有穿上对应部位的游戏装备才会显示这件配件；觉得原版装备贴图挡住了皮肤，打开 "隐藏游戏装备 sprite" 就能只藏贴图、保留护甲和保暖属性。
