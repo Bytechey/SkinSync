@@ -652,9 +652,10 @@ namespace SkinSyncMod
 
         private static bool TryRequestSkinPack(string character)
         {
-            if (string.IsNullOrEmpty(character)) return false;
+            // 仅拦截已登记为内容寻址哈希渲染键的目标（由 ContentSkinResolver 负责带哈希拉包），不误伤恰好命名为 32 位十六进制的真实皮肤。
+            if (string.IsNullOrEmpty(character) || SkinMessageHandlers.IsContentHashRenderId(character)) return false;
             if (SkinSync.Settings == null || !SkinSync.Settings.EnableSkinPackSync.Value) return false;
-            if (!SessionConsumer.IsAvailable || !SessionConsumer.IsRunning) return false;
+            if (!SessionConsumer.IsAvailable || !SessionConsumer.IsRunning || SessionConsumer.IsDedicatedServer) return false;
             float now = Time.realtimeSinceStartup;
             if (_requestedPacks.TryGetValue(character, out float lastAt) && now - lastAt < RequestRetryCooldownSec)
                 return false;

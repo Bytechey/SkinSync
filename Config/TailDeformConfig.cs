@@ -110,14 +110,23 @@ namespace SkinSyncMod
         internal static TailDeformParams ResolveFor(GameObject owner, Body body = null)
         {
             bool isLocal;
-            var cam = PlayerCamera.main;
-            if (cam != null && cam.body != null && body != null)
+            if (SkinSync.TogetherInstalled && Interop.Consumers.SessionConsumer.IsRunning)
             {
-                isLocal = body == cam.body;
+                // 联机观战时 PlayerCamera.main.body 会切换到远端队友，必须以权威名册归属判定本机/远端。
+                GameObject target = owner != null ? owner : (body != null ? body.gameObject : null);
+                isLocal = target != null && SkinApplier.IsLocalCharacter(target);
             }
             else
             {
-                isLocal = owner != null && SkinApplier.IsLocalCharacter(owner);
+                var cam = PlayerCamera.main;
+                if (cam != null && cam.body != null && body != null)
+                {
+                    isLocal = body == cam.body;
+                }
+                else
+                {
+                    isLocal = owner != null && SkinApplier.IsLocalCharacter(owner);
+                }
             }
 
             if (isLocal)
@@ -146,9 +155,16 @@ namespace SkinSyncMod
             string skinId = SkinApplier.GetAssignedSkin(candidate);
             if (string.IsNullOrEmpty(skinId)) skinId = fallbackSkinId;
             if (string.IsNullOrEmpty(skinId)) return false;
-            return _remoteOverrides.TryGetValue(candidate, out var map)
-                && map != null
-                && map.TryGetValue(skinId, out cfg);
+            if (!_remoteOverrides.TryGetValue(candidate, out var map) || map == null) return false;
+            if (map.TryGetValue(skinId, out cfg)) return true;
+            // 远端按内容哈希渲染时，尾巴覆盖仅按规范声明名存储一份，查询时通过声明名别名回查。
+            if (SkinMessageHandlers.TryResolveDeclaredSkinNameForRenderKey(candidate, skinId, out string declaredSkin)
+                && !string.Equals(declaredSkin, skinId, StringComparison.Ordinal)
+                && map.TryGetValue(declaredSkin, out cfg))
+            {
+                return true;
+            }
+            return false;
         }
 
         internal static void SetRemoteOverride(GameObject playerObj, string skinId, TailDeformParams cfg)
@@ -193,6 +209,12 @@ namespace SkinSyncMod
         internal static void DropPendingOverrides(uint netId)
         {
             if (netId != 0) _pendingRemoteOverrides.Remove(netId);
+        }
+
+        /// <summary>远端角色换肤时清理其 GameObject 上旧皮肤的残留尾巴覆盖。</summary>
+        internal static void ClearRemoteOverridesForObject(GameObject playerObj)
+        {
+            if (playerObj != null) _remoteOverrides.Remove(playerObj);
         }
 
         internal static void ClearRemoteOverrides()

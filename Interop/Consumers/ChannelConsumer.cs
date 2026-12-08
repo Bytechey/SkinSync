@@ -77,7 +77,8 @@ namespace SkinSyncMod.Interop.Consumers
 
         internal static void SendToServer(IInteropWriter writer)
         {
-            if (writer == null || !SupportsUShortPrimitive())
+            // 专属服调用 Client_Send 会直接抛出异常，在通道层统一兜底拦断。
+            if (writer == null || SessionConsumer.IsDedicatedServer || !SupportsUShortPrimitive())
             {
                 return;
             }

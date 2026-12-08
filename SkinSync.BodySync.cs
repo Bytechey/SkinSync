@@ -12,6 +12,7 @@ namespace SkinSyncMod
 
         private void ReportLocalSkinIfNeeded()
         {
+            if (SessionConsumer.IsDedicatedServer) return;
             if (localNetBodyBox == null || localChara == null || _activeSceneName == "PreGen") return;
             if (SessionConsumer.IsRunning && !SessionConsumer.IsServer && !_worldReadySentForScene)
             {
@@ -35,7 +36,7 @@ namespace SkinSyncMod
         /// <summary>响应联机角色生成或同 netId 换物种重建网格通知，为新躯体恢复对应皮肤与覆盖参数。</summary>
         internal static void OnExternalBodyReadyOrRebuilt(Body body, uint netId, int charType, bool isRebuild)
         {
-            if (body == null) return;
+            if (body == null || SessionConsumer.IsDedicatedServer) return;
 
             GameObject chara = null;
             bool isLocal = false;

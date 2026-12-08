@@ -10,7 +10,11 @@ using UnityEngine.SceneManagement;
 
 namespace SkinSyncMod.Patches
 {
-    /// <summary>检测并压制 Steam 原版 CasualtiesMP (v5.5.x) 内置的全局命名空间皮肤替换子系统，消除贴图覆盖、热键与双按钮冲突。</summary>
+    /// <summary>
+    /// 进程级检测并一次性压制 Steam 原版 CasualtiesMP (v5.5.x) 内置皮肤替换子系统，消除贴图覆盖、热键与双按钮冲突。
+    /// 压制生效后持续覆盖整个游戏进程生命周期（卸载旧 Harmony ID、关闭 SkinEditorBridge HTTP 监听并短路新旧入口），
+    /// 仅在进程退出 Dispose 时卸载动态短路补丁。
+    /// </summary>
     internal static class LegacyTogetherSkinSuppressor
     {
         private const string TogetherAssemblyName = "CasualtiesMP";
@@ -40,10 +44,12 @@ namespace SkinSyncMod.Patches
             Assembly togetherAsm = FindTogetherAssembly();
             if (togetherAsm == null) return false;
 
-            // 原版 v5.5.3 / v5.5.4 内置皮肤类位于全局根命名空间；普通版 main 与 Feature 版已移除该子系统。
+            // 原版 v5.5.x 内置皮肤类位于全局根命名空间或 Together 命名空间；普通版 main 与 Feature 版已移除该子系统。
             Type pluginType = togetherAsm.GetType("SpriteReplacerPlugin", throwOnError: false)
                 ?? togetherAsm.GetType("Together.Skins.SpriteReplacerPlugin", throwOnError: false);
-            if (pluginType == null)
+            Type editorBridgeType = FindLegacyType(togetherAsm, pluginType, "SkinEditorBridge");
+            Type bigpackType = FindLegacyType(togetherAsm, pluginType, "MenuBigpackHotspot");
+            if (pluginType == null && editorBridgeType == null && bigpackType == null)
             {
                 _noLegacyDetected = true;
                 return true;
@@ -52,18 +58,21 @@ namespace SkinSyncMod.Patches
             _suppressAttempted = true;
             try
             {
-                int restoredReplacers = RestoreAndDestroyExistingReplacers(togetherAsm, pluginType);
+                StopLegacySkinEditorBridge(editorBridgeType);
+                int restoredReplacers = pluginType != null ? RestoreAndDestroyExistingReplacers(togetherAsm, pluginType) : 0;
 
                 Harmony.UnpatchID(LegacyHarmonyId);
+                bool unpatchedPreviewBodyAwake = UnpatchLegacySkinPreviewBodyAwake(harmony, togetherAsm, pluginType);
 
-                int stoppedListeners = DisablePluginAndInputListeners(pluginType);
-                DetachSceneCallbacks(pluginType);
+                int stoppedListeners = pluginType != null ? DisablePluginAndInputListeners(pluginType) : 0;
+                if (pluginType != null) DetachSceneCallbacks(pluginType);
                 HideLegacySkinMenuUi(togetherAsm, pluginType);
+                int destroyedUiObjects = DestroyLegacySkinUiObjects();
 
                 int patchedCount = InstallShortCircuitPatches(harmony, togetherAsm, pluginType);
 
                 _suppressed = true;
-                ModLog.Info($"LegacyTogetherSkinSuppressor: 已压制原版内置皮肤子系统（还原组件 {restoredReplacers} 个，销毁监听器 {stoppedListeners} 个，短路入口 {patchedCount} 处）。");
+                ModLog.Info($"LegacyTogetherSkinSuppressor: 已压制原版内置皮肤子系统（还原组件 {restoredReplacers} 个，销毁监听器 {stoppedListeners} 个，清理 UI 对象 {destroyedUiObjects} 个，卸载预览 Body.Awake={unpatchedPreviewBodyAwake}，短路入口 {patchedCount} 处）。");
             }
             catch (Exception ex)
             {
@@ -163,8 +172,85 @@ namespace SkinSyncMod.Patches
         private static Type FindLegacyType(Assembly togetherAsm, Type pluginType, string simpleName)
         {
             return togetherAsm.GetType(simpleName, throwOnError: false)
+                ?? togetherAsm.GetType("Together." + simpleName, throwOnError: false)
                 ?? togetherAsm.GetType("Together.Skins." + simpleName, throwOnError: false)
                 ?? pluginType?.GetNestedType(simpleName, BindingFlags.Public | BindingFlags.NonPublic);
+        }
+
+        private static void StopLegacySkinEditorBridge(Type editorBridgeType)
+        {
+            if (editorBridgeType == null) return;
+            try
+            {
+                // Together.Plugin.Awake 早于 SkinSync 执行并可能已启动 127.0.0.1:27123 HTTP 监听，须先显式关闭。
+                MethodInfo stopMethod = editorBridgeType.GetMethod(
+                    "Stop",
+                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static,
+                    null,
+                    Type.EmptyTypes,
+                    null);
+                stopMethod?.Invoke(null, null);
+            }
+            catch (Exception ex)
+            {
+                ModLog.Warning("LegacyTogetherSkinSuppressor: 关闭 Together.SkinEditorBridge 失败：" + ex.Message);
+            }
+        }
+
+        private static bool UnpatchLegacySkinPreviewBodyAwake(Harmony harmony, Assembly togetherAsm, Type pluginType)
+        {
+            if (harmony == null) return false;
+            try
+            {
+                Type boothType = FindLegacyType(togetherAsm, pluginType, "SkinPreviewBooth");
+                FieldInfo suppressField = boothType?.GetField("SuppressBodyAwake", AllFlags);
+                if (suppressField != null && suppressField.FieldType == typeof(bool))
+                {
+                    suppressField.SetValue(null, false);
+                }
+
+                // v5.5.7 的 SkinPreviewBodyAwakePatch 挂在 Together 主 Harmony 实例下而非 com.yourname.spritereplacer，
+                // 且其 Prefix 返回 bool（false 会跳过游戏原版 Body.Awake），因此必须精确卸载而不能短路返回 false。
+                Type previewPatchType = FindLegacyType(togetherAsm, pluginType, "SkinPreviewBodyAwakePatch");
+                MethodInfo previewPrefix = previewPatchType?.GetMethod("Prefix", AllFlags);
+                MethodInfo bodyAwake = typeof(Body).GetMethod("Awake", AllFlags);
+                if (previewPrefix != null && bodyAwake != null)
+                {
+                    harmony.Unpatch(bodyAwake, previewPrefix);
+                    return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                ModLog.Warning("LegacyTogetherSkinSuppressor: 卸载 Together.SkinPreviewBodyAwakePatch 失败：" + ex.Message);
+            }
+            return false;
+        }
+
+        private static int DestroyLegacySkinUiObjects()
+        {
+            int count = 0;
+            try
+            {
+                GameObject[] allObjects = Resources.FindObjectsOfTypeAll<GameObject>();
+                for (int i = 0; i < allObjects.Length; i++)
+                {
+                    GameObject go = allObjects[i];
+                    if (go == null) continue;
+                    string name = go.name;
+                    if (!string.Equals(name, "TogetherMenuBigpack", StringComparison.Ordinal)
+                        && !string.Equals(name, "SpriteReplacerMenuCanvas", StringComparison.Ordinal)
+                        && !string.Equals(name, "TogetherSkinEditorBridgePump", StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+                    try { go.SetActive(false); } catch { }
+                    UnityEngine.Object.Destroy(go);
+                    count++;
+                }
+            }
+            catch { }
+            return count;
         }
 
         private static int RestoreAndDestroyExistingReplacers(Assembly togetherAsm, Type pluginType)
@@ -323,24 +409,46 @@ namespace SkinSyncMod.Patches
             if (harmony == null || _skipPrefixMethod == null) return 0;
             int count = 0;
 
-            count += ShortCircuitMany(
-                harmony,
-                pluginType,
-                "EnsureLoaded",
-                "SwitchToSlot",
-                "SyncSpeciesCache",
-                "ApplyToAll",
-                "ApplyReplacement",
-                "ApplyReplacementToTail");
+            if (pluginType != null)
+            {
+                count += ShortCircuitMany(
+                    harmony,
+                    pluginType,
+                    "EnsureLoaded",
+                    "SwitchToSlot",
+                    "SyncSpeciesCache",
+                    "ApplyToAll",
+                    "ApplyReplacement",
+                    "ApplyReplacementToTail");
+            }
 
             Type patchLoaderType = FindLegacyType(togetherAsm, pluginType, "PatchLoader");
             count += ShortCircuitMany(harmony, patchLoaderType, "Apply");
 
+            // 保留 MpBody.ResetBodyToStock 不短路，避免干扰 ClientMain._InitializePlayerCharacter 与 CharacterSpawn 清洗 SERVER_CHARACTER_PREFAB。
             Type mpBodyType = FindLegacyType(togetherAsm, pluginType, "MpBody");
-            count += ShortCircuitMany(harmony, mpBodyType, "Tick", "ApplyLocalSkin", "ApplyRemoteSkin", "ResetBodyToStock", "Refresh");
+            count += ShortCircuitMany(harmony, mpBodyType, "Tick", "ApplyLocalSkin", "ApplyRemoteSkin", "Refresh");
 
             Type mpSkinSyncType = FindLegacyType(togetherAsm, pluginType, "MpSkinSync");
-            count += ShortCircuitMany(harmony, mpSkinSyncType, "Tick", "OnBodyPartReady", "OnLimbRebuilt");
+            count += ShortCircuitMany(harmony, mpSkinSyncType, "Tick", "OnBodyPartReady", "OnLimbRebuilt", "OnShareChanged", "OnDownloadChanged", "OnLockChanged");
+
+            Type skinLockType = FindLegacyType(togetherAsm, pluginType, "SkinLock");
+            count += ShortCircuitMany(harmony, skinLockType, "Toggle", "SetLocked", "ApplyRemote");
+
+            Type skinMenuUiType = FindLegacyType(togetherAsm, pluginType, "SkinMenuUI");
+            count += ShortCircuitMany(harmony, skinMenuUiType, "EnsureCanvas", "SetVisible", "AlignMenuButtonBesideMp", "OpenPopup", "OpenPopupForChoice");
+
+            Type bigpackType = FindLegacyType(togetherAsm, pluginType, "MenuBigpackHotspot");
+            count += ShortCircuitMany(harmony, bigpackType, "Ensure");
+
+            Type catalogBrowserType = FindLegacyType(togetherAsm, pluginType, "SkinCatalogBrowser");
+            count += ShortCircuitMany(harmony, catalogBrowserType, "Open");
+
+            Type slotReplaceUiType = FindLegacyType(togetherAsm, pluginType, "SkinSlotReplaceUI");
+            count += ShortCircuitMany(harmony, slotReplaceUiType, "Open", "OfferReplace");
+
+            Type editorBridgeType = FindLegacyType(togetherAsm, pluginType, "SkinEditorBridge");
+            count += ShortCircuitMany(harmony, editorBridgeType, "Start", "PumpMainThread");
 
             Type woundType = FindLegacyType(togetherAsm, pluginType, "WoundViewIntegration");
             count += ShortCircuitMany(harmony, woundType, "Apply", "ApplyAll", "RefreshForBody", "Note", "RememberStock", "ShowCustomColors");

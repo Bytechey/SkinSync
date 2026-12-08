@@ -28,6 +28,7 @@ namespace SkinSyncMod.Interop
         private PropertyInfo _netIsRunning;
         private PropertyInfo _netIsServer;
         private PropertyInfo _netIsRunningSteam;
+        private PropertyInfo _netIsDedicatedServer;
         private MethodInfo _netClientSend;
         private MethodInfo _netServerSendTo;
         private MethodInfo _netServerSendToClients;
@@ -70,6 +71,9 @@ namespace SkinSyncMod.Interop
         string IInteropProvider.Name => _ushortDegraded ? "Together(ushort降级)" : "Together";
 
         bool IInteropProvider.IsAvailable => EnsureResolved();
+
+        /// <summary>可选读取 Together.Net.IsDedicatedServer；旧版无此属性时返回 false。</summary>
+        internal bool IsDedicatedServer => EnsureResolved() && _netIsDedicatedServer != null && ReadBool(_netIsDedicatedServer);
 
         InteropCapability IInteropProvider.Capabilities =>
             InteropCapability.Session
@@ -452,6 +456,8 @@ namespace SkinSyncMod.Interop
             _netIsRunning = Require(InteropReflection.FindProperty(netType, "IsRunning"), "Together.Net.IsRunning", missing);
             _netIsServer = Require(InteropReflection.FindProperty(netType, "IsServer"), "Together.Net.IsServer", missing);
             _netIsRunningSteam = Require(InteropReflection.FindProperty(netType, "IsRunningSteam"), "Together.Net.IsRunningSteam", missing);
+            // 可选属性：Together v5.5.7+ 暴露专属服标记，旧版缺少时不视为缺失。
+            _netIsDedicatedServer = InteropReflection.FindProperty(netType, "IsDedicatedServer");
 
             _netBodyBody = Require(InteropReflection.FindProperty(netBodyType, "body"), "Together.NetBody.body", missing);
             _tryGetPlayerAndNetBody = Require(InteropReflection.FindMethod(scavPlayerType, "TryGetPlayerAndNetBodyFromClientId", _knetidType, scavPlayerType, netBodyType), "Together.ScavPlayer.TryGetPlayerAndNetBodyFromClientId(knetid, out ScavPlayer, out NetBody)", missing);

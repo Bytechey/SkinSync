@@ -14,9 +14,16 @@ namespace SkinSyncMod.Patches
     [DisallowMultipleComponent]
     public class SkinCacheBroadcaster : MonoBehaviour
     {
+        internal struct ServerSkinEntry
+        {
+            public string SkinName;
+            public string ContentHash;
+            public int CharType;
+        }
+
         private static SkinCacheBroadcaster _activeInstance;
         private static readonly HashSet<uint> _worldReadyClients = new HashSet<uint>();
-        private static readonly Dictionary<uint, string> _serverSkinTable = new Dictionary<uint, string>();
+        private static readonly Dictionary<uint, ServerSkinEntry> _serverSkinTable = new Dictionary<uint, ServerSkinEntry>();
         private static readonly Dictionary<uint, Dictionary<string, AccessorySyncMessage>> _serverAccessoryTable
             = new Dictionary<uint, Dictionary<string, AccessorySyncMessage>>();
         private static readonly Dictionary<uint, TailSyncMessage> _serverTailTable = new Dictionary<uint, TailSyncMessage>();
@@ -30,29 +37,54 @@ namespace SkinSyncMod.Patches
         private static FieldInfo _isLoadedInField;
 
         private readonly Dictionary<uint, uint> _sentToClient = new Dictionary<uint, uint>();
+        private static readonly Dictionary<uint, double> _missingBodySince = new Dictionary<uint, double>();
+        private static readonly System.Diagnostics.Stopwatch _pruneClock = System.Diagnostics.Stopwatch.StartNew();
         private float _nextScanTime;
         private float _nextPruneTime;
 
         private const int MaxAccessoriesPerEntity = 64;
         private const float ScanInterval = 0.5f;
         private const float PruneInterval = 1f;
+        private const double MissingBodyGraceSec = 10.0;
 
         private bool _isPreGenScene;
-        private bool _seededAsServer;
+        private bool _wasServerInSession;
         private uint _lastHostNetId;
         private string _lastHostSkin;
+        private string _lastHostSkinHash;
         private bool _subscribed;
 
         /// <summary>在主机皮肤表中记录实体 netId 与皮肤标识；若皮肤发生变化则清理该实体的旧配件与尾巴覆盖。</summary>
         public static void RecordSkin(uint netId, string skinId)
         {
+            RecordSkin(netId, skinId, null, -1);
+        }
+
+        /// <summary>在主机皮肤表中记录实体 netId、皮肤名、内容哈希与物种类型，供晚加入玩家精确重放。</summary>
+        public static void RecordSkin(uint netId, string skinId, string contentHash, int charType = -1)
+        {
             if (netId == 0 || string.IsNullOrEmpty(skinId)) return;
-            if (_serverSkinTable.TryGetValue(netId, out string prev) && prev != skinId)
+            string normalizedHash = SkinPackCodec.IsHashLike(contentHash) ? contentHash : null;
+            int resolvedCharType = charType;
+            if (_serverSkinTable.TryGetValue(netId, out ServerSkinEntry prev))
             {
-                _serverAccessoryTable.Remove(netId);
-                _serverTailTable.Remove(netId);
+                bool nameChanged = !string.Equals(prev.SkinName, skinId, StringComparison.Ordinal);
+                bool hashChanged = !string.IsNullOrEmpty(prev.ContentHash)
+                    && !string.IsNullOrEmpty(normalizedHash)
+                    && !string.Equals(prev.ContentHash, normalizedHash, StringComparison.Ordinal);
+                if (nameChanged || hashChanged)
+                {
+                    _serverAccessoryTable.Remove(netId);
+                    _serverTailTable.Remove(netId);
+                }
+                if (resolvedCharType < 0 && !nameChanged) resolvedCharType = prev.CharType;
             }
-            _serverSkinTable[netId] = skinId;
+            _serverSkinTable[netId] = new ServerSkinEntry
+            {
+                SkinName = skinId,
+                ContentHash = normalizedHash,
+                CharType = resolvedCharType,
+            };
         }
 
         /// <summary>在主机配件表中缓存指定实体的单个配件覆盖状态，单实体最多保留 64 条覆盖。</summary>
@@ -88,7 +120,43 @@ namespace SkinSyncMod.Patches
         public static bool TryGetRecordedSkin(uint netId, out string skinId)
         {
             skinId = null;
-            return netId != 0 && _serverSkinTable.TryGetValue(netId, out skinId) && !string.IsNullOrEmpty(skinId);
+            if (netId == 0 || !_serverSkinTable.TryGetValue(netId, out ServerSkinEntry entry) || string.IsNullOrEmpty(entry.SkinName))
+            {
+                return false;
+            }
+            skinId = entry.SkinName;
+            return true;
+        }
+
+        /// <summary>查询主机皮肤表中指定 netId 的完整记录（皮肤名、内容哈希与物种类型）。</summary>
+        internal static bool TryGetRecordedSkinInfo(uint netId, out string skinName, out string contentHash, out int charType)
+        {
+            skinName = null;
+            contentHash = null;
+            charType = -1;
+            if (netId == 0 || !_serverSkinTable.TryGetValue(netId, out ServerSkinEntry entry) || string.IsNullOrEmpty(entry.SkinName))
+            {
+                return false;
+            }
+            skinName = entry.SkinName;
+            contentHash = entry.ContentHash;
+            charType = entry.CharType;
+            return true;
+        }
+
+        /// <summary>从客机升主或首次以服务端运行时，将本机已收集的远端皮肤、配件与尾巴覆盖一并补种进服务端表（仅补缺不覆写）。</summary>
+        internal static int SeedFromRecordedRemoteSkins()
+        {
+            int seeded = SkinMessageHandlers.CopyRecordedRemoteSkinsTo(_serverSkinTable);
+            int seededOverrides = SkinMessageHandlers.CopyRecordedRemoteOverridesTo(
+                _serverSkinTable,
+                _serverAccessoryTable,
+                _serverTailTable);
+            if (seeded > 0 || seededOverrides > 0)
+            {
+                SkinSyncMod.ModLog.Info($"主机：宿主迁移/初始化补种远端状态（皮肤 {seeded} 条，覆盖 {seededOverrides} 条，表共 {_serverSkinTable.Count} 条）");
+            }
+            return seeded;
         }
 
         /// <summary>从主机状态表中移除指定 netId 的全部记录。</summary>
@@ -97,6 +165,7 @@ namespace SkinSyncMod.Patches
             _serverSkinTable.Remove(netId);
             _serverAccessoryTable.Remove(netId);
             _serverTailTable.Remove(netId);
+            _missingBodySince.Remove(netId);
             SkinMessageHandlers.DropRemoteNetId(netId);
         }
 
@@ -149,29 +218,52 @@ namespace SkinSyncMod.Patches
             SceneManager.sceneLoaded -= OnSceneLoaded;
         }
 
+        /// <summary>仅清理服务端皮肤/配件/尾巴表中的指定 netId（供离场回调同步清理，不递归回调用方）。</summary>
+        internal static void RemoveServerTablesOnly(uint netId)
+        {
+            if (netId == 0) return;
+            _serverSkinTable.Remove(netId);
+            _serverAccessoryTable.Remove(netId);
+            _serverTailTable.Remove(netId);
+            _missingBodySince.Remove(netId);
+        }
+
         private void OnPlayerLeft(uint clientId)
         {
             _sentToClient.Remove(clientId);
             _worldReadyClients.Remove(clientId);
+            if (SkinMessageHandlers.TryGetNetIdForClient(clientId, out uint leftNetId) && leftNetId != 0)
+            {
+                RemoveServerTablesOnly(leftNetId);
+            }
+            // 客机与主机两端统一按 clientId 清理远端记录、pending overrides 与未完成分片缓冲。
+            SkinMessageHandlers.OnPlayerLeft(clientId);
         }
 
         private void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
             if (mode == LoadSceneMode.Additive) return;
             _isPreGenScene = scene.name == "PreGen";
-            if (_isPreGenScene || !SessionConsumer.IsRunning)
-            {
-                _worldReadyClients.Clear();
-            }
+            bool preserveActiveSession = !_isPreGenScene && SessionConsumer.IsRunning;
             _sentToClient.Clear();
+            _missingBodySince.Clear();
+            _nextScanTime = 0f;
+            _nextPruneTime = 0f;
+            _lastHostNetId = 0;
+            _lastHostSkin = null;
+            _lastHostSkinHash = null;
+
+            if (preserveActiveSession)
+            {
+                // 活跃联机非 PreGen 切图保留既有皮肤、配件与尾巴快照，避免同场景重载或过渡期丢失远端覆盖。
+                return;
+            }
+
+            _worldReadyClients.Clear();
             _serverSkinTable.Clear();
             _serverAccessoryTable.Clear();
             _serverTailTable.Clear();
-            _nextScanTime = 0f;
-            _nextPruneTime = 0f;
-            _seededAsServer = false;
-            _lastHostNetId = 0;
-            _lastHostSkin = null;
+            _wasServerInSession = false;
         }
 
         private void Update()
@@ -179,9 +271,16 @@ namespace SkinSyncMod.Patches
             if (!SessionConsumer.IsRunning)
             {
                 if (_worldReadyClients.Count > 0) _worldReadyClients.Clear();
+                _wasServerInSession = false;
                 return;
             }
-            if (!SessionConsumer.IsServer || _isPreGenScene) return;
+            if (!SessionConsumer.IsServer)
+            {
+                // 记录当前处于客机身份，确保同场景 LobbyHostTransfer 升主后首个服务端周期立刻触发远端皮肤补种。
+                _wasServerInSession = false;
+                return;
+            }
+            if (_isPreGenScene) return;
 
             float now = Time.unscaledTime;
             if (now < _nextScanTime) return;
@@ -213,16 +312,18 @@ namespace SkinSyncMod.Patches
 
         private void SyncLocalHostState()
         {
-            if (!_seededAsServer)
+            if (!_wasServerInSession)
             {
-                _seededAsServer = true;
-                if (_serverSkinTable.Count == 0)
-                {
-                    SkinMessageHandlers.CopyRecordedRemoteSkinsTo(_serverSkinTable);
-                }
+                _wasServerInSession = true;
+                SeedFromRecordedRemoteSkins();
             }
 
-            if (!RosterConsumer.TryGetLocalNetBody(out _, out uint localNetId, out _) || localNetId == 0)
+            if (SessionConsumer.IsDedicatedServer)
+            {
+                return;
+            }
+
+            if (!RosterConsumer.TryGetLocalNetBody(out _, out uint localNetId, out GameObject localChara) || localNetId == 0)
             {
                 return;
             }
@@ -238,11 +339,14 @@ namespace SkinSyncMod.Patches
                 }
                 _lastHostNetId = localNetId;
                 _lastHostSkin = null;
+                _lastHostSkinHash = null;
                 return;
             }
 
+            string localHash = SkinPackCodec.ComputeContentHash(effectiveLocalSkin);
             if (_lastHostNetId != localNetId
                 || _lastHostSkin != effectiveLocalSkin
+                || !string.Equals(_lastHostSkinHash, localHash, StringComparison.Ordinal)
                 || !_serverSkinTable.ContainsKey(localNetId))
             {
                 if (_lastHostNetId != 0 && _lastHostNetId != localNetId)
@@ -251,11 +355,14 @@ namespace SkinSyncMod.Patches
                     _serverAccessoryTable.Remove(_lastHostNetId);
                     _serverTailTable.Remove(_lastHostNetId);
                 }
-                RecordSkin(localNetId, effectiveLocalSkin);
+                Body localBody = localChara != null ? localChara.GetComponentInChildren<Body>(true) : null;
+                int localCharType = localBody != null ? localBody.charType : -1;
+                RecordSkin(localNetId, effectiveLocalSkin, localHash, localCharType);
                 SeedLocalHostOverrides(localNetId, effectiveLocalSkin);
                 _lastHostNetId = localNetId;
                 _lastHostSkin = effectiveLocalSkin;
-                SkinSyncMod.ModLog.Info($"主机：本地皮肤已写表 (netId {localNetId} -> {effectiveLocalSkin})");
+                _lastHostSkinHash = localHash;
+                SkinSyncMod.ModLog.Info($"主机：本地皮肤已写表 (netId {localNetId} -> {effectiveLocalSkin}, hash={localHash ?? "none"})");
             }
         }
 
@@ -265,16 +372,24 @@ namespace SkinSyncMod.Patches
             foreach (var kv in _serverSkinTable)
             {
                 if (kv.Key == 0 || (excludeNetId != 0 && kv.Key == excludeNetId)) continue;
-                MultiplayerSender.ServerSendSkinChangeToClient(clientId, kv.Key, kv.Value);
+                ServerSkinEntry entry = kv.Value;
+                // 严格原样透传记录的 ContentHash（旧版远端空哈希保持为空，不误算主机本地同名皮肤哈希）。
+                MultiplayerSender.ServerSendSkinChangeToClient(
+                    clientId,
+                    kv.Key,
+                    entry.SkinName,
+                    entry.ContentHash,
+                    entry.CharType,
+                    allowLocalHashFallback: false);
                 if (_serverAccessoryTable.TryGetValue(kv.Key, out var accMap))
                 {
                     foreach (var accKv in accMap)
                     {
-                        if (accKv.Value.skinID == kv.Value)
+                        if (accKv.Value.skinID == entry.SkinName)
                             MultiplayerSender.ServerSendAccessoryToClient(clientId, accKv.Value);
                     }
                 }
-                if (_serverTailTable.TryGetValue(kv.Key, out var tailMsg) && tailMsg.skinID == kv.Value)
+                if (_serverTailTable.TryGetValue(kv.Key, out var tailMsg) && tailMsg.skinID == entry.SkinName)
                 {
                     MultiplayerSender.ServerSendTailToClient(clientId, tailMsg);
                 }
@@ -413,27 +528,83 @@ namespace SkinSyncMod.Patches
             }
         }
 
-        private void PruneDeadEntries()
+        internal static void PruneDeadEntries()
         {
-            if (_serverSkinTable.Count == 0 && _serverAccessoryTable.Count == 0 && _serverTailTable.Count == 0) return;
+            if (_serverSkinTable.Count == 0 && _serverAccessoryTable.Count == 0 && _serverTailTable.Count == 0)
+            {
+                _missingBodySince.Clear();
+                return;
+            }
 
             var live = new HashSet<uint>();
             foreach (var entry in RosterConsumer.EnumeratePlayersWithBody())
-                if (entry.Chara != null && entry.NetId != 0) live.Add(entry.NetId);
-            if (RosterConsumer.TryGetLocalNetBody(out _, out uint localNetId, out _) && localNetId != 0)
+            {
+                if (entry.NetId != 0) live.Add(entry.NetId);
+            }
+            if (!SessionConsumer.IsDedicatedServer
+                && RosterConsumer.TryGetLocalNetBody(out _, out uint localNetId, out _) && localNetId != 0)
+            {
                 live.Add(localNetId);
+            }
+
+            bool anyRemoteWithoutBody = RosterConsumer.HasOnlineRemoteWithoutBody();
+            double now = _pruneClock.Elapsed.TotalSeconds;
+
+            var allTracked = new HashSet<uint>(_serverSkinTable.Keys);
+            foreach (uint id in _serverAccessoryTable.Keys) allTracked.Add(id);
+            foreach (uint id in _serverTailTable.Keys) allTracked.Add(id);
 
             List<uint> dead = null;
-            foreach (var kv in _serverSkinTable)
-                if (!live.Contains(kv.Key)) (dead ?? (dead = new List<uint>())).Add(kv.Key);
-            foreach (var kv in _serverAccessoryTable)
-                if (!live.Contains(kv.Key) && (dead == null || !dead.Contains(kv.Key))) (dead ?? (dead = new List<uint>())).Add(kv.Key);
-            foreach (var kv in _serverTailTable)
-                if (!live.Contains(kv.Key) && (dead == null || !dead.Contains(kv.Key))) (dead ?? (dead = new List<uint>())).Add(kv.Key);
-            if (dead == null) return;
+            foreach (uint netId in allTracked)
+            {
+                if (live.Contains(netId))
+                {
+                    _missingBodySince.Remove(netId);
+                    continue;
+                }
 
+                // 若归属玩家仍在在线名册且尚未换绑到新躯体，为切图/选种/重生期保留恢复窗口，绝不误删。
+                if (SkinMessageHandlers.TryGetClientIdForNetId(netId, out uint ownerCid))
+                {
+                    if (RosterConsumer.IsClientInRoster(ownerCid))
+                    {
+                        bool reboundToNewBody = RosterConsumer.TryGetNetBodyOfClient(ownerCid, out uint curNetId)
+                            && curNetId != 0
+                            && curNetId != netId;
+                        if (!reboundToNewBody)
+                        {
+                            _missingBodySince.Remove(netId);
+                            continue;
+                        }
+                    }
+                    else
+                    {
+                        // 归属玩家已离开名册，立刻清理。
+                        (dead ?? (dead = new List<uint>())).Add(netId);
+                        continue;
+                    }
+                }
+                else if (anyRemoteWithoutBody)
+                {
+                    // 尚未建立 clientId 映射但名册仍有无躯体在线远端玩家，保留恢复窗口。
+                    _missingBodySince.Remove(netId);
+                    continue;
+                }
+
+                if (!_missingBodySince.TryGetValue(netId, out double since))
+                {
+                    _missingBodySince[netId] = now;
+                    continue;
+                }
+                if (now - since >= MissingBodyGraceSec)
+                {
+                    (dead ?? (dead = new List<uint>())).Add(netId);
+                }
+            }
+
+            if (dead == null) return;
             foreach (var netId in dead) RemoveByNetId(netId);
-            SkinSyncMod.ModLog.Info($"主机：清理 {dead.Count} 条失效皮肤记录（netId 已不存在）");
+            SkinSyncMod.ModLog.Info($"主机：清理 {dead.Count} 条失效皮肤记录（玩家离场或旧实体超期）");
         }
     }
 }

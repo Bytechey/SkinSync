@@ -6,11 +6,10 @@ using BepInEx;
 
 namespace SkinSyncMod
 {
-    /// <summary>将皮肤目录文件打包为单包二进制负载，或解包校验并写入内存与缓存目录。</summary>
-    internal static class SkinPackCodec
+    /// <summary>将皮肤目录文件打包为单包二进制负载，或执行结构校验、内容哈希计算与包头重建。</summary>
+    internal static partial class SkinPackCodec
     {
         private const int MAGIC = 0x4B505331;
-        private const int MAX_PACK_CACHE_ENTRIES = 8;
         internal const int SINGLE_PACKET_LIMIT = 16 * 1024;
         internal const int CHUNK_PAYLOAD_SIZE = 16 * 1024;
         internal const int MAX_PACK_SIZE = 2 * 1024 * 1024;
@@ -18,22 +17,30 @@ namespace SkinSyncMod
         internal const int MAX_FILE_COUNT = 256;
         internal const int MAX_TEXTURE_DIMENSION = 4096;
 
-        private static readonly Dictionary<string, Dictionary<string, byte[]>> _cache
-            = new Dictionary<string, Dictionary<string, byte[]>>(StringComparer.Ordinal);
-        private static readonly Dictionary<string, bool> _remoteAllowPersist
-            = new Dictionary<string, bool>(StringComparer.Ordinal);
-        private static readonly HashSet<string> _diskBackedSkins
-            = new HashSet<string>(StringComparer.Ordinal);
-        private static readonly Dictionary<string, byte[]> _packCache
-            = new Dictionary<string, byte[]>(StringComparer.Ordinal);
-        private static readonly List<string> _packCacheOrder
-            = new List<string>(MAX_PACK_CACHE_ENTRIES);
+        /// <summary>内容哈希的十六进制长度；取 SHA-256 前 16 字节（128 位）。</summary>
+        internal const int HASH_LENGTH = 32;
 
-        internal static bool HasInMemory(string skinID)
-            => !string.IsNullOrEmpty(skinID) && _cache.ContainsKey(skinID);
+        /// <summary>原始皮肤名等元数据文件名；不在打包白名单内，不会被收进包，也不参与哈希。</summary>
+        internal const string MetaFileName = "skinsync.meta.json";
 
-        internal static Dictionary<string, byte[]> GetInMemory(string skinID)
-            => !string.IsNullOrEmpty(skinID) && _cache.TryGetValue(skinID, out var d) ? d : null;
+        /// <summary>收到的皮肤包根目录；以下划线开头，不会被皮肤扫描当成可选皮肤列出。</summary>
+        internal static string ReceivedPackRoot
+            => Path.Combine(Paths.PluginPath, "CustomSprites", "_received");
+
+        /// <summary>某个内容哈希对应的已收包目录。</summary>
+        internal static string GetReceivedPackDir(string hash)
+            => string.IsNullOrEmpty(hash) ? "" : Path.Combine(ReceivedPackRoot, hash);
+
+        /// <summary>是否为本模组生成的内容哈希（32 位小写十六进制）。</summary>
+        internal static bool IsHashLike(string s)
+        {
+            if (string.IsNullOrEmpty(s) || s.Length != HASH_LENGTH) return false;
+            foreach (char c in s)
+            {
+                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+            }
+            return true;
+        }
 
         /// <summary>校验 PNG 字节流的签名与 IHDR 宽高是否在 1..4096 安全范围内，防止超巨型贴图撑爆显存或内存。</summary>
         internal static bool IsPngDimensionsSafe(byte[] data, string context = null)
@@ -64,44 +71,6 @@ namespace SkinSyncMod
             return true;
         }
 
-        /// <summary>切场景时释放已成功落盘至缓存目录或本地皮肤目录的内存字节字典，保留远端持久化授权表。</summary>
-        internal static void TrimSessionMemoryCache()
-        {
-            if (_cache.Count == 0) return;
-
-            var removable = new List<string>();
-            foreach (var kv in _cache)
-            {
-                string id = kv.Key;
-                if (SkinPathResolver.HasLocalCustomSkin(id)
-                    || (_diskBackedSkins.Contains(id) && Directory.Exists(Path.Combine(SkinPathResolver.SyncCacheRoot, id))))
-                {
-                    removable.Add(id);
-                }
-            }
-
-            for (int i = 0; i < removable.Count; i++)
-            {
-                _cache.Remove(removable[i]);
-            }
-        }
-
-        /// <summary>清除单个或全部皮肤的已打包字节流缓存。</summary>
-        internal static void InvalidatePackCache(string skinID = null)
-        {
-            if (string.IsNullOrEmpty(skinID))
-            {
-                _packCache.Clear();
-                _packCacheOrder.Clear();
-                return;
-            }
-
-            if (_packCache.Remove(skinID))
-            {
-                _packCacheOrder.Remove(skinID);
-            }
-        }
-
         /// <summary>从首片缓冲区头部预读并校验皮肤名称，供分片组装器在超时或淘汰时释放对应请求去重锁。</summary>
         internal static bool TryPeekSkinId(byte[] buffer, int validBytes, out string skinID)
         {
@@ -127,33 +96,132 @@ namespace SkinSyncMod
             }
         }
 
+        /// <summary>
+        /// 同内容异名中继时仅替换二进制包头中的皮肤名，保留完全一致的文件条目字节，
+        /// 使内容哈希保持不变且接收方按请求的皮肤名完成校验与交割。
+        /// </summary>
+        internal static byte[] RebuildPackWithSkinId(byte[] payload, string targetSkinId)
+        {
+            if (payload == null || !SkinPathResolver.IsSafeSkinName(targetSkinId)) return null;
+            if (!TryPeekSkinId(payload, payload.Length, out string currentSkinId)) return null;
+            if (string.Equals(currentSkinId, targetSkinId, StringComparison.Ordinal)) return payload;
+
+            int oldIdLen = payload[4] | (payload[5] << 8) | (payload[6] << 16) | (payload[7] << 24);
+            int bodyOffset = 8 + oldIdLen;
+            if (bodyOffset >= payload.Length) return null;
+
+            byte[] newIdBytes = Encoding.UTF8.GetBytes(targetSkinId);
+            if (newIdBytes.Length == 0 || newIdBytes.Length > 128) return null;
+
+            int bodyLen = payload.Length - bodyOffset;
+            int totalLen = 8 + newIdBytes.Length + bodyLen;
+            if (totalLen > MAX_PACK_SIZE) return null;
+
+            byte[] rebuilt = new byte[totalLen];
+            rebuilt[0] = payload[0];
+            rebuilt[1] = payload[1];
+            rebuilt[2] = payload[2];
+            rebuilt[3] = payload[3];
+            rebuilt[4] = (byte)(newIdBytes.Length & 0xFF);
+            rebuilt[5] = (byte)((newIdBytes.Length >> 8) & 0xFF);
+            rebuilt[6] = (byte)((newIdBytes.Length >> 16) & 0xFF);
+            rebuilt[7] = (byte)((newIdBytes.Length >> 24) & 0xFF);
+            Buffer.BlockCopy(newIdBytes, 0, rebuilt, 8, newIdBytes.Length);
+            Buffer.BlockCopy(payload, bodyOffset, rebuilt, 8 + newIdBytes.Length, bodyLen);
+            return rebuilt;
+        }
+
         /// <summary>按来源归属打包指定皮肤并计算有效的持久化授权，命中 LRU 打包缓存时直接复用，防止中继篡改原作者隐私设置。</summary>
         internal static bool TryPackForShare(string skinID, bool localAllowPersist, out byte[] payload, out bool effectiveAllowPersist)
+        {
+            return TryPackForShare(skinID, null, localAllowPersist, out payload, out effectiveAllowPersist, allowLocalOwned: true);
+        }
+
+        /// <summary>
+        /// 按 (皮肤名, 可选期望哈希) 打包指定皮肤并计算持久化授权。
+        /// 当 expectedHash 非空时优先命中按哈希隔离的缓存；若命中同内容异名包则按请求名重建包头；
+        /// 若本机仅存在同名但内容不同的自有皮肤，绝不误发本机皮肤。
+        /// </summary>
+        internal static bool TryPackForShare(
+            string skinID,
+            string expectedHash,
+            bool localAllowPersist,
+            out byte[] payload,
+            out bool effectiveAllowPersist,
+            bool allowLocalOwned = true)
         {
             payload = null;
             effectiveAllowPersist = false;
             if (!SkinPathResolver.IsSafeSkinName(skinID)) return false;
 
             bool isLocalOwned = SkinPathResolver.HasLocalCustomSkin(skinID);
-            if (TryGetCachedPack(skinID, out payload))
+            if (!string.IsNullOrEmpty(expectedHash))
             {
-                effectiveAllowPersist = isLocalOwned
-                    ? localAllowPersist
-                    : (_remoteAllowPersist.TryGetValue(skinID, out bool cachedAllow) && cachedAllow);
-                return true;
+                if (!IsHashLike(expectedHash)) return false;
+
+                if (TryGetCachedHashPack(expectedHash, out byte[] cachedHashPack))
+                {
+                    byte[] matchedPack = RebuildPackWithSkinId(cachedHashPack, skinID);
+                    if (matchedPack != null)
+                    {
+                        payload = matchedPack;
+                        effectiveAllowPersist = _hashAllowPersist.TryGetValue(expectedHash, out bool cachedHashAllow) && cachedHashAllow;
+                        return true;
+                    }
+                }
+
+                if (_hashCache.TryGetValue(expectedHash, out var memByHash))
+                {
+                    payload = PackFromMemoryDict(skinID, memByHash);
+                    if (payload != null)
+                    {
+                        StoreCachedHashPack(expectedHash, payload);
+                        effectiveAllowPersist = _hashAllowPersist.TryGetValue(expectedHash, out bool memHashAllow) && memHashAllow;
+                        return true;
+                    }
+                }
+
+                if (HasCompletedReceivedPackOnDisk(expectedHash))
+                {
+                    byte[] diskPack = TryPackDirectory(skinID, GetReceivedPackDir(expectedHash));
+                    if (diskPack != null && string.Equals(ComputeContentHash(diskPack), expectedHash, StringComparison.Ordinal))
+                    {
+                        payload = diskPack;
+                        StoreCachedHashPack(expectedHash, payload);
+                        // 磁盘 _received/<hash> 仅在原作者允许持久化时才落盘；重启后内存授权表已空，默认视为允许持久化。
+                        effectiveAllowPersist = !_hashAllowPersist.TryGetValue(expectedHash, out bool diskAllow) || diskAllow;
+                        return true;
+                    }
+                }
+
+                if (allowLocalOwned && isLocalOwned && TryPackLocalOwned(skinID, out byte[] localPayload))
+                {
+                    if (string.Equals(ComputeContentHash(localPayload), expectedHash, StringComparison.Ordinal))
+                    {
+                        payload = localPayload;
+                        effectiveAllowPersist = localAllowPersist;
+                        return true;
+                    }
+                }
+
+                return false;
             }
 
             if (isLocalOwned)
             {
-                string localDir = SkinPathResolver.GetSkinDir(skinID);
-                payload = TryPackDirectory(skinID, localDir);
-                if (payload == null) return false;
-                StoreCachedPack(skinID, payload);
+                if (!allowLocalOwned) return false;
+                if (!TryPackLocalOwned(skinID, out payload)) return false;
                 effectiveAllowPersist = localAllowPersist;
                 return true;
             }
 
-            if (_cache.TryGetValue(skinID, out var memDict))
+            if (TryGetCachedNamePack(skinID, out payload))
+            {
+                effectiveAllowPersist = _nameAllowPersist.TryGetValue(skinID, out bool cachedAllow) && cachedAllow;
+                return true;
+            }
+
+            if (_nameCache.TryGetValue(skinID, out var memDict))
             {
                 payload = PackFromMemoryDict(skinID, memDict);
             }
@@ -167,53 +235,19 @@ namespace SkinSyncMod
             }
             if (payload == null) return false;
 
-            StoreCachedPack(skinID, payload);
-            effectiveAllowPersist = _remoteAllowPersist.TryGetValue(skinID, out bool origAllow) && origAllow;
+            StoreCachedNamePack(skinID, payload);
+            effectiveAllowPersist = _nameAllowPersist.TryGetValue(skinID, out bool origAllow) && origAllow;
             return true;
         }
 
-        private static bool TryGetCachedPack(string skinID, out byte[] payload)
+        private static bool TryPackLocalOwned(string skinID, out byte[] payload)
         {
-            if (_packCache.TryGetValue(skinID, out payload) && payload != null)
-            {
-                int idx = _packCacheOrder.IndexOf(skinID);
-                if (idx >= 0 && idx < _packCacheOrder.Count - 1)
-                {
-                    _packCacheOrder.RemoveAt(idx);
-                    _packCacheOrder.Add(skinID);
-                }
-                return true;
-            }
-
-            payload = null;
-            return false;
-        }
-
-        private static void StoreCachedPack(string skinID, byte[] payload)
-        {
-            if (string.IsNullOrEmpty(skinID) || payload == null) return;
-
-            if (_packCache.ContainsKey(skinID))
-            {
-                _packCache[skinID] = payload;
-                int idx = _packCacheOrder.IndexOf(skinID);
-                if (idx >= 0 && idx < _packCacheOrder.Count - 1)
-                {
-                    _packCacheOrder.RemoveAt(idx);
-                    _packCacheOrder.Add(skinID);
-                }
-                return;
-            }
-
-            if (_packCacheOrder.Count >= MAX_PACK_CACHE_ENTRIES)
-            {
-                string evicted = _packCacheOrder[0];
-                _packCacheOrder.RemoveAt(0);
-                _packCache.Remove(evicted);
-            }
-
-            _packCache[skinID] = payload;
-            _packCacheOrder.Add(skinID);
+            if (TryGetCachedNamePack(skinID, out payload)) return true;
+            string localDir = SkinPathResolver.GetSkinDir(skinID);
+            payload = TryPackDirectory(skinID, localDir);
+            if (payload == null) return false;
+            StoreCachedNamePack(skinID, payload);
+            return true;
         }
 
         /// <summary>读取指定皮肤的贴图与配置文件并编码为字节数组，超限或缺失时返回 null。</summary>
@@ -222,47 +256,7 @@ namespace SkinSyncMod
             return TryPackForShare(skinID, false, out byte[] payload, out _) ? payload : null;
         }
 
-        // ———————————————— 内容寻址（皮肤名与内容解耦） ————————————————
-
-        /// <summary>内容哈希的十六进制长度；取 SHA-256 前 16 字节（128 位）。</summary>
-        internal const int HASH_LENGTH = 32;
-
-        /// <summary>原始皮肤名等元数据文件名；不在打包白名单内，不会被收进包，也不参与哈希。</summary>
-        internal const string MetaFileName = "skinsync.meta.json";
-
-        /// <summary>收到的皮肤包根目录；以下划线开头，不会被皮肤扫描当成可选皮肤列出。</summary>
-        internal static string ReceivedPackRoot
-            => Path.Combine(BepInEx.Paths.PluginPath, "CustomSprites", "_received");
-
-        /// <summary>某个内容哈希对应的已收包目录。</summary>
-        internal static string GetReceivedPackDir(string hash)
-            => string.IsNullOrEmpty(hash) ? "" : Path.Combine(ReceivedPackRoot, hash);
-
-        /// <summary>是否为本模组生成的内容哈希（32 位小写十六进制）。</summary>
-        internal static bool IsHashLike(string s)
-        {
-            if (string.IsNullOrEmpty(s) || s.Length != HASH_LENGTH) return false;
-            foreach (char c in s)
-            {
-                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
-            }
-            return true;
-        }
-
-        /// <summary>本地是否已持有该内容（内存或已收包目录）。</summary>
-        internal static bool HasReceivedPack(string hash)
-        {
-            if (string.IsNullOrEmpty(hash)) return false;
-            if (_cache.ContainsKey(hash)) return true;
-            string dir = GetReceivedPackDir(hash);
-            return Directory.Exists(dir) && Directory.GetFiles(dir, "*.png", SearchOption.AllDirectories).Length > 0;
-        }
-
         /// <summary>对包字节求内容哈希：只覆盖文件条目（相对路径 + 字节），不含包头里的皮肤名。</summary>
-        /// <remarks>
-        /// 不含皮肤名是刻意的：把名字算进去会让"同内容不同名"得到不同哈希，
-        /// 内容寻址就退化回按名字寻址，正是本次要解决的问题。
-        /// </remarks>
         internal static string ComputeContentHash(byte[] payload)
         {
             if (!TryDecodePayload(payload, skipIfLocalOwned: false, out _, out Dictionary<string, byte[]> dict)) return null;
@@ -302,37 +296,7 @@ namespace SkinSyncMod
             }
         }
 
-        /// <summary>把收到的包按内容寻址写到 _received/&lt;hash&gt;/，目录名即哈希，天然免疫同名覆盖。</summary>
-        internal static bool StoreReceived(string hash, string skinID, Dictionary<string, byte[]> dict)
-        {
-            if (string.IsNullOrEmpty(hash) || dict == null || dict.Count == 0) return false;
-            try
-            {
-                string baseDir = GetReceivedPackDir(hash);
-                Directory.CreateDirectory(baseDir);
-                foreach (var kv in dict)
-                {
-                    string fullPath = Path.Combine(baseDir, kv.Key);
-                    string dir = Path.GetDirectoryName(fullPath);
-                    if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-                    File.WriteAllBytes(fullPath, kv.Value);
-                }
-
-                string meta = "{\"hash\":\"" + hash + "\",\"name\":\"" + (skinID ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"")
-                    + "\",\"savedAt\":\"" + DateTime.UtcNow.ToString("o") + "\"}";
-                File.WriteAllText(Path.Combine(baseDir, MetaFileName), meta, Encoding.UTF8);
-
-                SkinPathResolver.Invalidate();
-                return true;
-            }
-            catch (Exception ex)
-            {
-                SkinSyncMod.ModLog.Warning("SkinPackCodec.StoreReceived failed: " + ex.Message);
-                return false;
-            }
-        }
-
-        private static byte[] TryPackDirectory(string skinID, string baseDir)
+        internal static byte[] TryPackDirectory(string skinID, string baseDir)
         {
             if (string.IsNullOrEmpty(baseDir) || !Directory.Exists(baseDir)) return null;
 
@@ -343,7 +307,30 @@ namespace SkinSyncMod
             if (!TryAppendRootJson(baseDir, "blood.json", files)) return null;
             if (!TryAppendRootJson(baseDir, "accessories.json", files)) return null;
             if (!TryAppendRootJson(baseDir, "wings.json", files)) return null;
+            // 纯核心主机从 _received/<hash> 磁盘中继重打包时保留扩展白名单 JSON，避免与原包内容哈希失配。
+            if (IsInsideReceivedPackRoot(baseDir))
+            {
+                if (!TryAppendRootJson(baseDir, "dialogue.json", files)) return null;
+                if (!TryAppendRootJson(baseDir, "woundview.json", files)) return null;
+                if (!TryAppendRootJson(baseDir, "WoundView/woundview.json", files)) return null;
+            }
             return EncodeFiles(skinID, files);
+        }
+
+        private static bool IsInsideReceivedPackRoot(string baseDir)
+        {
+            if (string.IsNullOrEmpty(baseDir)) return false;
+            try
+            {
+                string root = Path.GetFullPath(ReceivedPackRoot)
+                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                    + Path.DirectorySeparatorChar;
+                string full = Path.GetFullPath(baseDir)
+                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                    + Path.DirectorySeparatorChar;
+                return full.StartsWith(root, StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
         }
 
         private static byte[] PackFromMemoryDict(string skinID, Dictionary<string, byte[]> memDict)
@@ -362,8 +349,7 @@ namespace SkinSyncMod
         private static byte[] EncodeFiles(string skinID, List<KeyValuePair<string, byte[]>> files)
         {
             if (files == null || files.Count == 0 || files.Count > MAX_FILE_COUNT) return null;
-            // 确定性排序：目录枚举顺序不保证跨机器一致，不排序会让同内容在两台机器上
-            // 编码出不同字节、算出不同内容 hash，内容寻址随即失效（表现为反复重拉皮肤包）。
+            // 确定性排序：保证跨平台同内容编码出完全一致字节流与哈希。
             files.Sort((a, b) => string.CompareOrdinal(a.Key, b.Key));
             using (var ms = new MemoryStream())
             using (var bw = new BinaryWriter(ms))
@@ -398,10 +384,7 @@ namespace SkinSyncMod
                 string rel = MakeRelative(baseDir, fp);
                 if (!IsSafeRelPath(rel)) continue;
                 byte[] bytes;
-                try
-                {
-                    bytes = File.ReadAllBytes(fp);
-                }
+                try { bytes = File.ReadAllBytes(fp); }
                 catch (Exception ex)
                 {
                     SkinSyncMod.ModLog.Warning($"SkinPackCodec: 读取皮肤文件失败 ({rel}): {ex.Message}");
@@ -425,13 +408,11 @@ namespace SkinSyncMod
 
         private static bool TryAppendRootJson(string baseDir, string fileName, List<KeyValuePair<string, byte[]>> files)
         {
-            string path = Path.Combine(baseDir, fileName);
+            if (!IsSafeRelPath(fileName)) return true;
+            string path = Path.Combine(baseDir, fileName.Replace('/', Path.DirectorySeparatorChar));
             if (!File.Exists(path)) return true;
             byte[] data;
-            try
-            {
-                data = File.ReadAllBytes(path);
-            }
+            try { data = File.ReadAllBytes(path); }
             catch (Exception ex)
             {
                 SkinSyncMod.ModLog.Warning($"SkinPackCodec: 读取配置文件失败 ({fileName}): {ex.Message}");
@@ -455,76 +436,19 @@ namespace SkinSyncMod
         /// <summary>纯校验二进制皮肤包结构与文件头合法性而不写入内存或磁盘，供服务端保护本地同名皮肤时转发校验。</summary>
         internal static bool ValidatePack(byte[] payload, out string skinID)
         {
-            return TryDecodePayload(payload, skipIfLocalOwned: false, out skinID, out _);
+            return ValidatePack(payload, out skinID, out _);
         }
 
-        /// <summary>校验并解包皮肤数据字节流，保护本机同名自有皮肤不被覆盖，通过后写入内存缓存与磁盘目录。</summary>
-        internal static bool UnpackAndCache(byte[] payload, bool persistToDisk, out string skinID, bool remoteAllowPersist = false)
+        /// <summary>纯校验二进制皮肤包结构并同时计算内容哈希，避免服务端重复解码整包。</summary>
+        internal static bool ValidatePack(byte[] payload, out string skinID, out string contentHash)
         {
-            if (!TryDecodePayload(payload, skipIfLocalOwned: true, out skinID, out Dictionary<string, byte[]> dict))
+            contentHash = null;
+            if (!TryDecodePayload(payload, skipIfLocalOwned: false, out skinID, out Dictionary<string, byte[]> dict) || dict == null)
             {
                 return false;
             }
-
-            _remoteAllowPersist[skinID] = remoteAllowPersist;
-            _cache[skinID] = dict;
-            bool persisted = PersistToDisk(skinID, dict, persistent: persistToDisk);
-            if (persisted) _diskBackedSkins.Add(skinID);
-            else _diskBackedSkins.Remove(skinID);
-
-            SkinPathResolver.Invalidate(skinID);
-            StoreCachedPack(skinID, payload);
-            if (persistToDisk && persisted)
-            {
-                SkinSync.NotifyDiskSkinsChanged(skinID);
-            }
-            return true;
-        }
-
-        /// <summary>带内容哈希校验的解包；本机已有同名自有皮肤时改为按内容寻址另存，不再直接丢弃。</summary>
-        /// <remarks>
-        /// 原实现遇到本机同名自有皮肤会整包丢弃（保护用户文件不被覆盖），代价是远端那份内容
-        /// 在本机永远不可得，于是显示成"你自己的那个同名皮肤"。
-        /// 这里改为：保留用户那份不动，把远端内容按哈希另存到 _received/&lt;hash&gt;，
-        /// 渲染时用 hash 形态的 id 指过去，两者并存互不覆盖。
-        /// </remarks>
-        internal static bool UnpackAndCache(byte[] payload, string expectedHash, bool persistToDisk,
-            out string skinID, out string actualHash, bool remoteAllowPersist = false)
-        {
-            skinID = null;
-            actualHash = null;
-            if (!TryDecodePayload(payload, skipIfLocalOwned: false, out skinID, out Dictionary<string, byte[]> dict))
-            {
-                return false;
-            }
-
-            actualHash = HashEntries(dict);
-            if (!string.IsNullOrEmpty(expectedHash)
-                && !string.Equals(expectedHash, actualHash, StringComparison.Ordinal))
-            {
-                SkinSyncMod.ModLog.Warning($"皮肤包内容校验失败：声明 {expectedHash}，实际 {actualHash}（{skinID}），已丢弃。");
-                return false;
-            }
-
-            if (SkinPathResolver.HasLocalCustomSkin(skinID))
-            {
-                _cache[actualHash] = dict;
-                if (persistToDisk) StoreReceived(actualHash, skinID, dict);
-                SkinSyncMod.ModLog.Info($"皮肤包 {skinID} 与本机同名皮肤内容不同，已按内容寻址另存为 _received/{actualHash}（本机文件未改动）");
-                return true;
-            }
-
-            // 落盘一律按内容寻址：_received/<hash>。不再写 CustomSprites/<名字>，
-            // 目录名即哈希，同名不同内容因此不可能互相覆盖；重启后靠切换消息里的哈希再定位。
-            _remoteAllowPersist[actualHash] = remoteAllowPersist;
-            _cache[skinID] = dict;
-            _cache[actualHash] = dict;
-            if (persistToDisk) StoreReceived(actualHash, skinID, dict);
-
-            SkinPathResolver.Invalidate();
-            StoreCachedPack(skinID, payload);
-            SkinSyncMod.ModLog.Info($"皮肤包 {skinID} 已缓存（hash={actualHash}，persist={persistToDisk}）");
-            return true;
+            contentHash = HashEntries(dict);
+            return !string.IsNullOrEmpty(contentHash);
         }
 
         private static bool TryDecodePayload(
@@ -628,8 +552,9 @@ namespace SkinSyncMod
             return rel.Replace('\\', '/');
         }
 
-        private static bool IsSafeRelPath(string p)
+        internal static bool IsSafeRelPath(string relPath)
         {
+            string p = relPath;
             if (string.IsNullOrEmpty(p) || p.Length > 256) return false;
             if (p.IndexOf("..", StringComparison.Ordinal) >= 0) return false;
             if (p[0] == '/' || p[0] == '\\' || char.IsWhiteSpace(p[0]) || char.IsWhiteSpace(p[p.Length - 1])) return false;
@@ -651,12 +576,24 @@ namespace SkinSyncMod
                     return false;
             }
 
+            // Menu/ 仅用于本地主菜单/选角立绘，严禁随联机皮肤包传输或中继，避免超大立绘挤占带宽与显存。
+            if (p.StartsWith("Menu/", StringComparison.OrdinalIgnoreCase)
+                || p.IndexOf("/Menu/", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return false;
+            }
+
+            // 被动放行扩展模组 JSON（dialogue.json / woundview.json / WoundView/woundview.json），
+            // 使未装 SkinSyncExtra 的主机或专属服在 ValidatePack 中继时不会整包拒收；SkinSync 自身打包白名单保持不变。
             return p.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
                 || p.EndsWith(".zones.json", StringComparison.OrdinalIgnoreCase)
                 || p.Equals("baseSizes.json", StringComparison.OrdinalIgnoreCase)
                 || p.Equals("blood.json", StringComparison.OrdinalIgnoreCase)
                 || p.Equals("accessories.json", StringComparison.OrdinalIgnoreCase)
-                || p.Equals("wings.json", StringComparison.OrdinalIgnoreCase);
+                || p.Equals("wings.json", StringComparison.OrdinalIgnoreCase)
+                || p.Equals("dialogue.json", StringComparison.OrdinalIgnoreCase)
+                || p.Equals("woundview.json", StringComparison.OrdinalIgnoreCase)
+                || p.Equals("WoundView/woundview.json", StringComparison.OrdinalIgnoreCase);
         }
     }
 }

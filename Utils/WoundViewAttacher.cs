@@ -582,7 +582,7 @@ namespace SkinSyncMod
                 string file = files[i];
                 if (!IsPngSpriteCandidate(file)) continue;
                 string rel = MakeRelativePath(skinDir, file);
-                if (IsWoundViewRelPath(rel)) continue;
+                if (IsWoundViewRelPath(rel) || IsMenuRelPath(rel)) continue;
                 string name = Path.GetFileNameWithoutExtension(file);
                 if (!KnownWoundSpriteNames.Contains(name)) continue;
                 TryBuildSprite(rel, file, null, data);
@@ -635,11 +635,19 @@ namespace SkinSyncMod
 
             foreach (var kv in pack)
             {
-                if (!IsPngSpriteCandidate(kv.Key) || IsWoundViewRelPath(kv.Key)) continue;
+                if (!IsPngSpriteCandidate(kv.Key) || IsWoundViewRelPath(kv.Key) || IsMenuRelPath(kv.Key)) continue;
                 string name = Path.GetFileNameWithoutExtension(kv.Key);
                 if (!KnownWoundSpriteNames.Contains(name)) continue;
                 TryBuildSprite(kv.Key, null, kv.Value, data);
             }
+        }
+
+        private static bool IsMenuRelPath(string relPath)
+        {
+            if (string.IsNullOrEmpty(relPath)) return false;
+            string norm = relPath.Replace('\\', '/');
+            return norm.StartsWith("Menu/", StringComparison.OrdinalIgnoreCase)
+                || norm.IndexOf("/Menu/", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         internal static bool IsInsideWoundViewSubdir(string baseDir, string fullPath)

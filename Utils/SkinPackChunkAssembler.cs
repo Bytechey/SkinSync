@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Generic;
-using UnityEngine;
+using System.Diagnostics;
 
 namespace SkinSyncMod
 {
@@ -17,6 +17,9 @@ namespace SkinSyncMod
         /// <summary>服务端收到新分片传输第 0 片时校验该发送端是否获准上传对应皮肤包，未通过则拒绝分配缓冲区。</summary>
         internal static Func<uint, string, bool> CanAcceptInboundSkin;
 
+        /// <summary>服务端带期望哈希的首片上传鉴权回调，优先于两参数版本执行。</summary>
+        internal static Func<uint, string, string, bool> CanAcceptInboundSkinWithHash;
+
         private sealed class InboundState
         {
             public uint SenderKey;
@@ -25,6 +28,7 @@ namespace SkinSyncMod
             public uint ExpectedCrc32;
             public bool AllowPersist;
             public string SkinId;
+            public string ContentHash;
             public byte[] Buffer;
             public bool[] ReceivedMask;
             public int ReceivedChunks;
@@ -34,6 +38,9 @@ namespace SkinSyncMod
         private static readonly Dictionary<ulong, InboundState> _pending = new Dictionary<ulong, InboundState>();
         private static readonly List<ulong> _scratchKeys = new List<ulong>();
         private static readonly uint[] _crcTable = BuildCrc32Table();
+        private static readonly Stopwatch _clock = Stopwatch.StartNew();
+
+        private static float NowSec() => (float)_clock.Elapsed.TotalSeconds;
 
         internal static void Clear()
         {
@@ -51,6 +58,30 @@ namespace SkinSyncMod
                 && !state.ReceivedMask[msg.chunkIndex];
         }
 
+        /// <summary>主动清理某个已离场客户端尚未完成的所有分片缓冲，并按首片哈希释放请求锁。</summary>
+        internal static void DropSender(uint senderKey)
+        {
+            if (_pending.Count == 0) return;
+            _scratchKeys.Clear();
+            foreach (var kv in _pending)
+            {
+                if (kv.Value.SenderKey == senderKey)
+                {
+                    _scratchKeys.Add(kv.Key);
+                }
+            }
+            for (int i = 0; i < _scratchKeys.Count; i++)
+            {
+                ulong k = _scratchKeys[i];
+                if (_pending.TryGetValue(k, out InboundState dropped))
+                {
+                    _pending.Remove(k);
+                    NotifyDropped(dropped);
+                }
+            }
+            _scratchKeys.Clear();
+        }
+
         /// <summary>喂入一片分片消息；全部收齐且 CRC32 校验通过时返回 true 并输出完整字节流。</summary>
         internal static bool TryPushChunk(
             uint senderKey,
@@ -58,8 +89,20 @@ namespace SkinSyncMod
             out byte[] completePayload,
             out bool allowPersist)
         {
+            return TryPushChunk(senderKey, msg, out completePayload, out allowPersist, out _);
+        }
+
+        /// <summary>喂入一片分片消息并逐片校验与首片 ContentHash 一致，完成时输出首片登记的 contentHash。</summary>
+        internal static bool TryPushChunk(
+            uint senderKey,
+            SkinPackChunkMessage msg,
+            out byte[] completePayload,
+            out bool allowPersist,
+            out string contentHash)
+        {
             completePayload = null;
             allowPersist = false;
+            contentHash = null;
             PruneExpired();
 
             if (msg.transferId == 0
@@ -90,7 +133,7 @@ namespace SkinSyncMod
             }
 
             ulong key = ((ulong)senderKey << 32) | msg.transferId;
-            float now = Time.realtimeSinceStartup;
+            float now = NowSec();
 
             if (!_pending.TryGetValue(key, out InboundState state))
             {
@@ -102,13 +145,23 @@ namespace SkinSyncMod
                 }
                 if (senderKey == ushort.MaxValue && SkinPathResolver.HasLocalCustomSkin(peekedSkinId))
                 {
-                    return false;
+                    // 仅当无内容哈希（旧版协议）或与本机同名皮肤内容完全一致时才拦截分片组装；
+                    // 同名不同内容的新版分片包必须放行，交由解包阶段按 _received/<hash> 独立存储。
+                    if (string.IsNullOrEmpty(msg.contentHash)
+                        || string.Equals(SkinPackCodec.ComputeContentHash(peekedSkinId), msg.contentHash, StringComparison.Ordinal))
+                    {
+                        return false;
+                    }
                 }
-                if (senderKey != ushort.MaxValue
-                    && CanAcceptInboundSkin != null
-                    && !CanAcceptInboundSkin(senderKey, peekedSkinId))
+                if (senderKey != ushort.MaxValue)
                 {
-                    return false;
+                    bool authorized = CanAcceptInboundSkinWithHash != null
+                        ? CanAcceptInboundSkinWithHash(senderKey, peekedSkinId, msg.contentHash)
+                        : (CanAcceptInboundSkin == null || CanAcceptInboundSkin(senderKey, peekedSkinId));
+                    if (!authorized)
+                    {
+                        return false;
+                    }
                 }
 
                 EnforceSenderQuota(senderKey);
@@ -120,6 +173,7 @@ namespace SkinSyncMod
                     ExpectedCrc32 = msg.crc32,
                     AllowPersist = msg.allowPersist,
                     SkinId = peekedSkinId,
+                    ContentHash = msg.contentHash,
                     Buffer = new byte[msg.totalBytes],
                     ReceivedMask = new bool[msg.totalChunks],
                     UpdatedAt = now,
@@ -129,7 +183,8 @@ namespace SkinSyncMod
             else if (state.TotalBytes != msg.totalBytes
                 || state.TotalChunks != msg.totalChunks
                 || state.ExpectedCrc32 != msg.crc32
-                || state.AllowPersist != msg.allowPersist)
+                || state.AllowPersist != msg.allowPersist
+                || !string.Equals(state.ContentHash ?? string.Empty, msg.contentHash ?? string.Empty, StringComparison.Ordinal))
             {
                 _pending.Remove(key);
                 NotifyDropped(state);
@@ -163,6 +218,7 @@ namespace SkinSyncMod
 
             completePayload = state.Buffer;
             allowPersist = state.AllowPersist;
+            contentHash = state.ContentHash;
             return true;
         }
 
@@ -179,7 +235,12 @@ namespace SkinSyncMod
 
         private static void NotifyDropped(InboundState state)
         {
-            if (state == null || string.IsNullOrEmpty(state.SkinId)) return;
+            if (state == null) return;
+            if (!string.IsNullOrEmpty(state.ContentHash))
+            {
+                ContentSkinResolver.OnPackArrived(state.ContentHash);
+            }
+            if (string.IsNullOrEmpty(state.SkinId)) return;
             try { OnTransferDropped?.Invoke(state.SkinId); }
             catch { }
         }
@@ -209,10 +270,11 @@ namespace SkinSyncMod
             }
         }
 
-        private static void PruneExpired()
+        /// <summary>主动回收超时未收齐的闲置分片缓冲并通知解锁，供周期 tick 与入片入口共同调用。</summary>
+        internal static void PruneExpired()
         {
             if (_pending.Count == 0) return;
-            float now = Time.realtimeSinceStartup;
+            float now = NowSec();
             _scratchKeys.Clear();
             foreach (var kv in _pending)
             {

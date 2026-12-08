@@ -11,9 +11,9 @@ namespace SkinSyncMod.Network
         /// <summary>向服务端上报本机当前皮肤与角色类型。</summary>
         public static void SendSkinChange(uint netId, string skinID)
         {
-            if (!SessionConsumer.IsRunning)
+            if (!SessionConsumer.IsRunning || SessionConsumer.IsDedicatedServer)
             {
-                CommsTrace.SendSkipped(skinID, netId, "无活动会话（Together 未就绪或已断开）");
+                CommsTrace.SendSkipped(skinID, netId, SessionConsumer.IsDedicatedServer ? "专属服无本地角色，不上报皮肤" : "无活动会话（Together 未就绪或已断开）");
                 return;
             }
 
@@ -48,18 +48,27 @@ namespace SkinSyncMod.Network
             return false;
         }
 
-        private static int CharTypeOf(uint netId)
+        private static bool TryGetLiveCharType(uint netId, out int charType)
         {
-            if (!RosterConsumer.TryGetNetBodyFromId(netId, out _, out GameObject chara, out _) || chara == null) return 0;
+            charType = 0;
+            if (!RosterConsumer.TryGetNetBodyFromId(netId, out _, out GameObject chara, out _) || chara == null)
+            {
+                return false;
+            }
             var body = chara.GetComponent<Body>();
-            return body != null ? body.charType : 0;
+            if (body == null) return false;
+            charType = body.charType;
+            return true;
         }
+
+        private static int CharTypeOf(uint netId)
+            => TryGetLiveCharType(netId, out int charType) ? charType : 0;
 
         /// <summary>向服务端上报单个配件的显隐与变换覆盖。</summary>
         public static void SendAccessory(uint netId, string skinID, string accId,
             bool enabled, int offX, int offY, float rotation, int zOrder)
         {
-            if (!SessionConsumer.IsRunning) return;
+            if (!SessionConsumer.IsRunning || SessionConsumer.IsDedicatedServer) return;
             if (!IsNetIdReady(netId, skinID, "配件同步")) return;
             IInteropWriter writer = ChannelConsumer.CreateWriter(SkinNetworkIDs.AccessorySyncMessageId);
             SkinMessageCodec.WriteAccessory(writer, new AccessorySyncMessage
@@ -108,7 +117,7 @@ namespace SkinSyncMod.Network
         /// <summary>从当前 TailDeformConfig 读取快照并上报给服务端。</summary>
         public static void SendTailFromConfig(uint netId, string skinID)
         {
-            if (!SessionConsumer.IsRunning) return;
+            if (!SessionConsumer.IsRunning || SessionConsumer.IsDedicatedServer) return;
             if (!IsNetIdReady(netId, skinID, "尾巴同步")) return;
             IInteropWriter writer = ChannelConsumer.CreateWriter(SkinNetworkIDs.TailSyncMessageId);
             SkinMessageCodec.WriteTail(writer, BuildLocalTailMessage(netId, skinID));
@@ -116,21 +125,34 @@ namespace SkinSyncMod.Network
             ChannelConsumer.SendToServer(writer);
         }
 
-        /// <summary>服务端向单个客户端单播指定实体的皮肤状态。</summary>
-        public static void ServerSendSkinChangeToClient(uint targetClientId, uint netId, string skinID)
+        /// <summary>
+        /// 服务端向单个客户端单播指定实体的皮肤状态，严格按记录原样透传内容哈希与物种类型。
+        /// 远端旧版玩家的空哈希必须保持为空，禁止回退计算主机本地同名皮肤哈希以免误指向主机皮肤。
+        /// </summary>
+        public static void ServerSendSkinChangeToClient(
+            uint targetClientId,
+            uint netId,
+            string skinID,
+            string contentHash = null,
+            int charType = -1,
+            bool allowLocalHashFallback = false)
         {
             if (!SessionConsumer.IsRunning) return;
-            int charType = CharTypeOf(netId);
+            int resolvedCharType = TryGetLiveCharType(netId, out int liveCharType)
+                ? liveCharType
+                : (charType >= 0 ? charType : 0);
+            string resolvedHash = !string.IsNullOrEmpty(contentHash)
+                ? contentHash
+                : (allowLocalHashFallback ? SkinPackCodec.ComputeContentHash(skinID) : null);
             IInteropWriter writer = ChannelConsumer.CreateWriter(SkinNetworkIDs.SkinChangeMessageId);
             SkinMessageCodec.WriteSkinChange(writer, new SkinChangeMessage
             {
                 skinID = skinID,
                 netId = netId,
-                charType = charType,
-                // 内容哈希让接收端区分"同名但内容不同"；取不到皮肤目录时留空，退回按名字。
-                contentHash = SkinPackCodec.ComputeContentHash(skinID),
+                charType = resolvedCharType,
+                contentHash = resolvedHash,
             });
-            CommsTrace.HostUnicast(targetClientId, skinID, netId, charType);
+            CommsTrace.HostUnicast(targetClientId, skinID, netId, resolvedCharType);
             DebugMessageTrace.Sent(writer, SkinNetworkIDs.SkinChangeMessageId, "客户端 " + targetClientId);
             ChannelConsumer.SendToClient((ushort)targetClientId, writer);
         }
@@ -155,11 +177,11 @@ namespace SkinSyncMod.Network
             ChannelConsumer.SendToClient((ushort)targetClientId, writer);
         }
 
-        public static void SendSkinPackRequest(string skinID)
+        public static void SendSkinPackRequest(string skinID, string contentHash = null)
         {
-            if (!SessionConsumer.IsRunning) return;
+            if (!SessionConsumer.IsRunning || SessionConsumer.IsDedicatedServer) return;
             IInteropWriter writer = ChannelConsumer.CreateWriter(SkinNetworkIDs.SkinPackRequestMessageId);
-            SkinMessageCodec.WriteSkinPackRequest(writer, new SkinPackRequestMessage { skinID = skinID });
+            SkinMessageCodec.WriteSkinPackRequest(writer, new SkinPackRequestMessage { skinID = skinID, contentHash = contentHash });
             DebugMessageTrace.Sent(writer, SkinNetworkIDs.SkinPackRequestMessageId, "服务端");
             ChannelConsumer.SendToServer(writer);
         }
@@ -167,18 +189,18 @@ namespace SkinSyncMod.Network
         /// <summary>客户端完成关卡场景加载后通知服务端单播补发当前局内皮肤状态表。</summary>
         public static void SendClientWorldReady()
         {
-            if (!SessionConsumer.IsRunning || SessionConsumer.IsServer) return;
+            if (!SessionConsumer.IsRunning || SessionConsumer.IsServer || SessionConsumer.IsDedicatedServer) return;
             var writer = ChannelConsumer.CreateWriter(SkinNetworkIDs.ClientWorldReadyMessageId);
             writer.PutUInt(1u);
             DebugMessageTrace.Sent(writer, SkinNetworkIDs.ClientWorldReadyMessageId, "服务端");
             ChannelConsumer.SendToServer(writer);
         }
 
-        public static void ServerSendSkinPackRequestToClient(uint targetClientId, string skinID)
+        public static void ServerSendSkinPackRequestToClient(uint targetClientId, string skinID, string contentHash = null)
         {
             if (!SessionConsumer.IsRunning) return;
             IInteropWriter writer = ChannelConsumer.CreateWriter(SkinNetworkIDs.SkinPackRequestMessageId);
-            SkinMessageCodec.WriteSkinPackRequest(writer, new SkinPackRequestMessage { skinID = skinID });
+            SkinMessageCodec.WriteSkinPackRequest(writer, new SkinPackRequestMessage { skinID = skinID, contentHash = contentHash });
             DebugMessageTrace.Sent(writer, SkinNetworkIDs.SkinPackRequestMessageId, "客户端 " + targetClientId);
             ChannelConsumer.SendToClient((ushort)targetClientId, writer);
         }
@@ -277,6 +299,7 @@ namespace SkinSyncMod.Network
         /// <summary>客户端向服务端上传皮肤包字节流，超过单包上限时自动分片发送。</summary>
         public static bool SendSkinPackData(byte[] payload, bool allowPersist)
         {
+            if (SessionConsumer.IsDedicatedServer) return false;
             return DispatchSkinPack(
                 TargetKeyServer,
                 payload,

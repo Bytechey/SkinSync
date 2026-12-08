@@ -198,9 +198,11 @@ namespace SkinSyncMod
         private bool TryBindAndRegisterTogether()
         {
             Patches.LegacyTogetherSkinSuppressor.TrySuppress(harmony);
+            Patches.TogetherWoundViewTargetPatch.TryPatch(harmony);
             Patches.TogetherHooksBridge.TryBind();
             if (!Patches.TogetherReceiverRegistrar.Register()) return false;
             Patches.LegacyTogetherSkinSuppressor.TrySuppress(harmony);
+            Patches.TogetherWoundViewTargetPatch.TryPatch(harmony);
             Patches.TogetherHooksBridge.TryBind();
             return true;
         }
@@ -211,7 +213,7 @@ namespace SkinSyncMod
             if (mode == UnityEngine.SceneManagement.LoadSceneMode.Additive) return;
             _activeSceneName = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
             bool preserveSession = TogetherInstalled && SessionConsumer.IsRunning && scene.name != "PreGen";
-            _worldReadySentForScene = preserveSession && !SessionConsumer.IsServer;
+            _worldReadySentForScene = preserveSession && !SessionConsumer.IsServer && !SessionConsumer.IsDedicatedServer;
             _window?.ClosePanel();
             _persistentApplied = null;
             _appliedTargetObject = null;
@@ -240,6 +242,7 @@ namespace SkinSyncMod
             if (_quitting) return;
             _quitting = true;
             try { Patches.LegacyTogetherSkinSuppressor.Dispose(harmony); } catch { }
+            try { Patches.TogetherWoundViewTargetPatch.Dispose(harmony); } catch { }
             try { Patches.TogetherHooksBridge.Dispose(); } catch { }
             try { MenuButtonInjector.Dispose(); } catch { }
             try { PauseDialButtonInjector.Dispose(); } catch { }
@@ -582,6 +585,16 @@ namespace SkinSyncMod
 
         private bool TryGetLocalPlayer()
         {
+            // 专属服无本地可控角色，禁止查找本地玩家或触发客户端上行同步。
+            if (TogetherInstalled && SessionConsumer.IsDedicatedServer)
+            {
+                localNetBodyBox = null;
+                localChara = null;
+                localPlayerObject = null;
+                _localBody = null;
+                return false;
+            }
+
             if (localNetBodyBox != null)
             {
                 bool deadUnityObj = localNetBodyBox is UnityEngine.Object uo && uo == null;

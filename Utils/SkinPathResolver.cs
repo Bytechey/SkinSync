@@ -52,7 +52,14 @@ namespace SkinSyncMod
             return _reservedNames.Contains(stem);
         }
 
-        /// <summary>解析指定皮肤的实际根目录，兼容单层压缩包嵌套与临时会话缓存目录。</summary>
+        /// <summary>显式解析已原子提交的内容寻址目录 _received/&lt;hash&gt;，永不被同名 32 位十六进制本地目录劫持。</summary>
+        public static string GetReceivedSkinDir(string contentHash)
+        {
+            if (!SkinPackCodec.HasCompletedReceivedPackOnDisk(contentHash)) return "";
+            return ResolveActual(SkinPackCodec.GetReceivedPackDir(contentHash));
+        }
+
+        /// <summary>解析指定皮肤的实际根目录，按“已原子提交内容哈希 > 本机自有 > 当次会话新收包 > 旧版临时缓存”优先级解析。</summary>
         public static string GetSkinDir(string characterName)
         {
             if (!IsSafeSkinName(characterName)) return "";
@@ -62,25 +69,32 @@ namespace SkinSyncMod
             string direct = Path.Combine(customSpritesRoot, characterName);
             string syncDir = Path.Combine(SyncCacheRoot, characterName);
 
-            // 内容寻址目录：hash 形态的 id 只可能指向 _received/<hash>，代表"某一份具体内容"，
-            // 与皮肤名解耦，因此不会与用户自建的同名皮肤混淆。
-            if (SkinPackCodec.IsHashLike(characterName))
+            // 1. 已原子提交完整标记的 _received/<hash> 优先响应内容哈希渲染标识，防止被同名 32 位 hex 本地目录劫持；
+            //    未落盘过 _received/<name>/.complete 的 32 位 hex 本地皮肤名会自然落入下方本机自有分支。
+            if (SkinPackCodec.HasCompletedReceivedPackOnDisk(characterName))
             {
-                string received = Path.Combine(customSpritesRoot, "_received", characterName);
-                if (Directory.Exists(received) && HasAnyContent(received))
-                {
-                    string receivedActual = ResolveActual(received);
-                    _resolved[characterName] = receivedActual;
-                    return receivedActual;
-                }
+                string received = SkinPackCodec.GetReceivedPackDir(characterName);
+                string receivedActual = ResolveActual(received);
+                _resolved[characterName] = receivedActual;
+                return receivedActual;
             }
 
+            // 2. 本机自有 CustomSprites/<name> 优先于当次会话缓存与旧临时目录。
             if (IsEffectiveLocalCustomDir(customSpritesRoot, characterName, direct))
             {
                 string actual = ResolveActual(direct);
                 _resolved[characterName] = actual;
                 return actual;
             }
+
+            // 3. 当次会话已收到的内存包（含未落盘内容哈希包与新版内存包）优先于旧版 SkinSync_SyncCache，
+            //    返回空路径迫使加载路径走 SkinPackCodec.GetInMemory，防止陈旧临时目录覆盖刚下载的新包。
+            if (SkinPackCodec.HasInMemoryByName(characterName) || SkinPackCodec.HasInMemoryByHash(characterName))
+            {
+                return "";
+            }
+
+            // 4. 兜底回退旧版临时目录 SkinSync_SyncCache/<name>。
             if (Directory.Exists(syncDir) && HasAnyContent(syncDir))
             {
                 string actual = ResolveActual(syncDir);

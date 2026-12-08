@@ -29,6 +29,12 @@ namespace SkinSyncMod.Patches
         private float _nextTick;
         private float _nextPackRetryAt;
 
+        /// <summary>移除指定 netId 的过期待应用任务，防止连续换肤 A -> B 时旧队列任务把角色刷回 A。</summary>
+        internal static void Remove(uint netId)
+        {
+            if (netId != 0) _pending.Remove(netId);
+        }
+
         /// <summary>将暂未找到实体对象的皮肤同步请求加入重试队列。</summary>
         public static void Enqueue(uint netId, string skinId, string reason = null, int charType = 0)
         {
@@ -88,6 +94,7 @@ namespace SkinSyncMod.Patches
             {
                 _nextPackRetryAt = now + PackRetryIntervalSec;
                 SkinApplier.RetryPendingPackRequests();
+                SkinMessageHandlers.TickPendingPackRetries();
             }
 
             if (_pending.Count == 0) return;
@@ -100,6 +107,12 @@ namespace SkinSyncMod.Patches
             List<uint> deferred = null;
             foreach (var kv in _pending)
             {
+                if (!SkinMessageHandlers.IsPendingApplyStillCurrent(kv.Key, kv.Value.SkinId))
+                {
+                    // 目标已换肤、进入等新包状态或已离场，立即丢弃过期队列项避免把躯体刷回旧皮肤。
+                    (done ?? (done = new List<uint>())).Add(kv.Key);
+                    continue;
+                }
                 if (RosterConsumer.TryGetNetBodyFromId(kv.Key, out _, out GameObject chara, out _) && chara != null)
                 {
                     AccessoryAttacher.BindPendingOverrides(kv.Key, chara);
@@ -115,9 +128,17 @@ namespace SkinSyncMod.Patches
                 }
                 else if (now - kv.Value.EnqueuedAt > MaxWaitSec)
                 {
-                    AccessoryAttacher.DropPendingOverrides(kv.Key);
-                    TailDeformConfig.DropPendingOverrides(kv.Key);
-                    SkinSyncMod.ModLog.Info($"延迟应用：netId {kv.Key} -> {kv.Value.SkinId} 超过 {MaxWaitSec}s 未注册，放弃");
+                    if (RosterConsumer.IsNetIdInActiveRoster(kv.Key))
+                    {
+                        // 玩家仍在会话名册中（例如处于 CharacterSelectWait 选种等待），保留配件/尾巴覆盖供后续躯体生成时自动绑定。
+                        SkinSyncMod.ModLog.Info($"延迟应用：netId {kv.Key} -> {kv.Value.SkinId} 超过 {MaxWaitSec}s 尚未生成躯体，已停止轮询并保留待绑定覆盖");
+                    }
+                    else
+                    {
+                        AccessoryAttacher.DropPendingOverrides(kv.Key);
+                        TailDeformConfig.DropPendingOverrides(kv.Key);
+                        SkinSyncMod.ModLog.Info($"延迟应用：netId {kv.Key} -> {kv.Value.SkinId} 超过 {MaxWaitSec}s 未注册且已不在名册中，放弃并清理覆盖");
+                    }
                     (expired ?? (expired = new List<uint>())).Add(kv.Key);
                 }
             }

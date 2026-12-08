@@ -47,7 +47,7 @@ namespace SkinSyncMod.Interop.Consumers
             box = null;
             netId = 0;
             chara = null;
-            if (!EnsureResolved())
+            if (SessionConsumer.IsDedicatedServer || !EnsureResolved())
             {
                 return false;
             }
@@ -205,7 +205,7 @@ namespace SkinSyncMod.Interop.Consumers
         internal static bool TryGetLocalClientId(out uint clientId)
         {
             clientId = 0;
-            if (!SessionConsumer.IsAvailable)
+            if (SessionConsumer.IsDedicatedServer || !SessionConsumer.IsAvailable)
             {
                 return false;
             }
@@ -282,6 +282,82 @@ namespace SkinSyncMod.Interop.Consumers
                     NetId = netId,
                 };
             }
+        }
+
+        /// <summary>判断指定 clientId 是否仍在当前联机会话名册中。</summary>
+        internal static bool IsClientInRoster(uint clientId)
+        {
+            if (!SessionConsumer.IsRunning || !EnsureResolved() || clientId > ushort.MaxValue)
+            {
+                return false;
+            }
+            return InteropBootstrap.Initialize().Roster.TryGetPlayer((ushort)clientId, out InteropPlayerRef player) && player.IsValid;
+        }
+
+        /// <summary>判断名册中是否存在尚未创建 NetBody 的在线远端玩家（如处于 CharacterSelectWait 或切图加载期）。</summary>
+        internal static bool HasOnlineRemoteWithoutBody()
+        {
+            if (!SessionConsumer.IsRunning || !EnsureResolved()) return false;
+            IReadOnlyList<InteropPlayerRef> players = InteropBootstrap.Initialize().Roster.GetPlayers();
+            if (players == null || players.Count == 0) return false;
+            for (int i = 0; i < players.Count; i++)
+            {
+                InteropPlayerRef player = players[i];
+                if (!player.IsValid || player.IsLocal) continue;
+                if (!TryGetNetBodyOfClient(player.ClientId, out uint playerNetId) || playerNetId == 0)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>判断指定 netId 对应的玩家是否可能仍在当前会话名册中（仅按真实 netId 与归属 clientId 匹配，不混用编号空间）。</summary>
+        internal static bool IsNetIdInActiveRoster(uint netId)
+        {
+            if (netId == 0 || !SessionConsumer.IsRunning || !EnsureResolved())
+            {
+                return false;
+            }
+
+            if (TryGetNetBody(netId, out _))
+            {
+                return true;
+            }
+
+            // 已知该 netId 对应的归属 clientId 时直接核查该玩家是否仍在名册且尚未换绑到新躯体。
+            if (SkinMessageHandlers.TryGetClientIdForNetId(netId, out uint ownerCid))
+            {
+                if (!IsClientInRoster(ownerCid)) return false;
+                if (TryGetNetBodyOfClient(ownerCid, out uint currentNetId) && currentNetId != 0 && currentNetId != netId)
+                {
+                    return false;
+                }
+                return true;
+            }
+
+            IReadOnlyList<InteropPlayerRef> players = InteropBootstrap.Initialize().Roster.GetPlayers();
+            if (players == null || players.Count == 0)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < players.Count; i++)
+            {
+                InteropPlayerRef player = players[i];
+                if (!player.IsValid) continue;
+                if (TryGetNetBodyOfClient(player.ClientId, out uint playerNetId) && playerNetId != 0)
+                {
+                    if (playerNetId == netId) return true;
+                }
+                else if (!player.IsLocal)
+                {
+                    // 名册中存在尚未创建 NetBody 的远端玩家（如选种等待中），不能贸然认定该 netId 已离场。
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         /// <summary>订阅远端玩家离开会话事件。</summary>

@@ -18,6 +18,11 @@ namespace SkinSyncMod.Interop.Consumers
         internal static bool IsServer => SkinSync.TogetherInstalled
             && InteropBootstrap.Initialize().Session.Info.IsServer;
 
+        /// <summary>当前是否运行在 CasualtiesTogether 专属服模式下（无本地玩家与客户端发送通道）。</summary>
+        internal static bool IsDedicatedServer => SkinSync.TogetherInstalled
+            && InteropBootstrap.Initialize().Session is TogetherProvider together
+            && together.IsDedicatedServer;
+
         internal static bool IsSteam
         {
             get

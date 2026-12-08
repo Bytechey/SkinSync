@@ -107,6 +107,12 @@ namespace SkinSyncMod
             if (netId != 0) _pendingRemoteOverrides.Remove(netId);
         }
 
+        /// <summary>远端角色换肤时清理其 GameObject 上旧皮肤的残留覆盖，避免切回旧皮肤时残留历史状态。</summary>
+        internal static void ClearRemoteOverridesForObject(GameObject playerObj)
+        {
+            if (playerObj != null) _remoteOverrides.Remove(playerObj);
+        }
+
         internal static void ClearRemoteOverrides()
         {
             _remoteOverrides.Clear();
@@ -248,10 +254,19 @@ namespace SkinSyncMod
         private static SkinSyncSettings.AccessoryOverride ResolveOverride(GameObject playerObj, bool isLocal, string skinId, string accId)
         {
             if (string.IsNullOrEmpty(skinId) || string.IsNullOrEmpty(accId)) return null;
-            if (!isLocal && _remoteOverrides.TryGetValue(playerObj, out var remoteMap)
-                && remoteMap.TryGetValue(skinId + "|" + accId, out var remoteOv))
+            if (!isLocal && _remoteOverrides.TryGetValue(playerObj, out var remoteMap))
             {
-                return remoteOv;
+                if (remoteMap.TryGetValue(skinId + "|" + accId, out var remoteOv))
+                {
+                    return remoteOv;
+                }
+                // 远端按内容哈希渲染时，配件覆盖按规范声明皮肤名只存一份，查询时通过声明名别名回查，避免双写折半容量上限。
+                if (SkinMessageHandlers.TryResolveDeclaredSkinNameForRenderKey(playerObj, skinId, out string declaredSkin)
+                    && !string.Equals(declaredSkin, skinId, StringComparison.Ordinal)
+                    && remoteMap.TryGetValue(declaredSkin + "|" + accId, out var aliasOv))
+                {
+                    return aliasOv;
+                }
             }
             if (isLocal && SkinSync.Settings != null)
             {

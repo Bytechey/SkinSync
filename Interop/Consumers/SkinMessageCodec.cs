@@ -108,12 +108,17 @@ namespace SkinSyncMod.Interop.Consumers
         internal static void WriteSkinPackRequest(IInteropWriter writer, SkinPackRequestMessage message)
         {
             writer.PutString(message.skinID ?? string.Empty);
+            // 内容哈希追加在末尾：旧版本读完 skinID 即止，尾部多余字节被忽略，保持跨版本兼容。
+            writer.PutString(message.contentHash ?? string.Empty);
         }
 
         internal static SkinPackRequestMessage ReadSkinPackRequest(IInteropReader reader)
         {
             SkinPackRequestMessage message = new SkinPackRequestMessage();
             message.skinID = reader.GetString();
+            // 兼容未携带 contentHash 的旧版请求消息；非 32 位小写十六进制值视为未提供。
+            string hash = reader.RemainingBytes >= 2 ? reader.GetString() : null;
+            message.contentHash = SkinPackCodec.IsHashLike(hash) ? hash : null;
             return message;
         }
 
