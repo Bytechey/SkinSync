@@ -67,6 +67,7 @@ namespace SkinSyncMod.Patches
                 int stoppedListeners = pluginType != null ? DisablePluginAndInputListeners(pluginType) : 0;
                 if (pluginType != null) DetachSceneCallbacks(pluginType);
                 HideLegacySkinMenuUi(togetherAsm, pluginType);
+                RemoveLegacyBugReportUi(togetherAsm, pluginType);
                 int destroyedUiObjects = DestroyLegacySkinUiObjects();
 
                 int patchedCount = InstallShortCircuitPatches(harmony, togetherAsm, pluginType);
@@ -240,7 +241,8 @@ namespace SkinSyncMod.Patches
                     string name = go.name;
                     if (!string.Equals(name, "TogetherMenuBigpack", StringComparison.Ordinal)
                         && !string.Equals(name, "SpriteReplacerMenuCanvas", StringComparison.Ordinal)
-                        && !string.Equals(name, "TogetherSkinEditorBridgePump", StringComparison.Ordinal))
+                        && !string.Equals(name, "TogetherSkinEditorBridgePump", StringComparison.Ordinal)
+                        && !string.Equals(name, "SpriteReplacerBugReport", StringComparison.Ordinal))
                     {
                         continue;
                     }
@@ -404,6 +406,29 @@ namespace SkinSyncMod.Patches
             catch { }
         }
 
+        private static void RemoveLegacyBugReportUi(Assembly togetherAsm, Type pluginType)
+        {
+            Type bugReportType = FindLegacyType(togetherAsm, pluginType, "BugReportSettings");
+            if (bugReportType == null) return;
+
+            // Together v5.5.8 适配 CUCoreLib 1.2 后，Skin Replacer 设置页签通过 BugReportSettings 挂载独立行；
+            // 先调用 Remove() 清空静态 _row 引用并销毁实例，再由后续按名扫描兜底清理残留 SpriteReplacerBugReport 对象。
+            try
+            {
+                MethodInfo removeMethod = bugReportType.GetMethod(
+                    "Remove",
+                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static,
+                    null,
+                    Type.EmptyTypes,
+                    null);
+                removeMethod?.Invoke(null, null);
+            }
+            catch (Exception ex)
+            {
+                ModLog.Warning("LegacyTogetherSkinSuppressor: 清理原版 BugReportSettings 入口失败：" + ex.Message);
+            }
+        }
+
         private static int InstallShortCircuitPatches(Harmony harmony, Assembly togetherAsm, Type pluginType)
         {
             if (harmony == null || _skipPrefixMethod == null) return 0;
@@ -455,6 +480,14 @@ namespace SkinSyncMod.Patches
 
             Type skinFaceType = FindLegacyType(togetherAsm, pluginType, "SkinFace");
             count += ShortCircuitMany(harmony, skinFaceType, "ApplyReplacementToFace", "RestoreFaceToStock");
+
+            // 仅短路皮肤专用的 CUCoreLib 页签注册与 BugReport 行注入（均为 static void），
+            // 绝不触碰 Together.CoreLib（联机公共 UI 依赖）或 Harmony bool Prefix 补丁。
+            Type coreLibIntegrationType = FindLegacyType(togetherAsm, pluginType, "CoreLibIntegration");
+            count += ShortCircuitMany(harmony, coreLibIntegrationType, "TryRegister", "RegisterCategory");
+
+            Type bugReportType = FindLegacyType(togetherAsm, pluginType, "BugReportSettings");
+            count += ShortCircuitMany(harmony, bugReportType, "AddIfOurCategory");
 
             return count;
         }
